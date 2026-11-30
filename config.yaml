@@ -1,0 +1,74 @@
+# Chungba Wildlife Archive Organizer Configuration
+database:
+  path: "data/chungba_archive.db"
+  cache_dir: "data/cache"
+  tmp_media_dir: "data/tmp_media"
+  batch_commit_size: 100
+
+media_extensions:
+  raw_photo:
+    - ".cr2"
+    - ".cr3"
+    - ".nef"
+    - ".arw"
+    - ".dng"
+    - ".raf"
+    - ".orf"
+    - ".rw2"
+  photo:
+    - ".jpg"
+    - ".jpeg"
+    - ".tif"
+    - ".tiff"
+    - ".heic"
+    - ".png"
+  video:
+    - ".mp4"
+    - ".mov"
+    - ".mxf"
+    - ".mts"
+    - ".m2ts"
+    - ".avi"
+    - ".mkv"
+  sidecar:
+    - ".xmp"
+    - ".thm"
+    - ".lrv"
+    - ".srt"
+
+skip_directories:
+  - "$RECYCLE.BIN"
+  - "System Volume Information"
+  - ".Spotlight-V100"
+  - ".Trashes"
+  - "__MACOSX"
+  - ".git"
+
+burst:
+  time_window_sec: 2.0
+  phash_max_distance: 10
+  long_burst_threshold: 10
+  long_burst_hero_count: 2
+  normal_burst_hero_count: 1
+
+# Phase 2: Liquid LFM3 Omni 2B Multimodal Configuration
+omni:
+  model_dir: "C:\\Users\\Chungba Sherpa\\.lmstudio\\models\\LiquidAI\\LFM3-Omni-2B-GGUF"
+  model_file: ""       # Empty for auto-discovery
+  mmproj_file: ""      # Empty for auto-discovery
+  server_bin: "C:\\tools\\llama.cpp\\llama-server.exe"
+  gpu_layers: 99
+  context_size: 4096
+  server_url: "http://127.0.0.1:4212/v1"
+  timeout_sec: 180
+  max_image_edge_px: 768
+  jpeg_quality: 85
+  video_max_frames_short: 4
+  video_max_frames_long: 6
+  video_chunk_max_sec: 60
+  audio_sample_rate: 16000
+  audio_max_sec: 30
+  audio_silence_dbfs_threshold: -45.0
+  max_retries: 2
+  batch_commit_size: 1
+  enabled: true

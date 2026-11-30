@@ -1,0 +1,513 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Chungba Wildlife Archive — Studio</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <!-- Top Navigation Bar -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-title">Chungba Sherpa Archive</div>
+      <div class="safe-badge" title="All operations are strictly read-only. Source files are never modified.">
+        <span class="safe-icon">🛡️</span> Read-Only Safe
+      </div>
+    </div>
+
+    <nav class="nav-tabs">
+      <button class="nav-tab active" data-tab="workspace">Workspace</button>
+      <button class="nav-tab" data-tab="explore">Explore</button>
+      <button class="nav-tab" data-tab="drives">Drives & System</button>
+    </nav>
+
+    <div class="engine-pill" id="enginePill">
+      <div class="engine-status-indicator">
+        <span class="status-dot stopped" id="engineDot"></span>
+        <span class="engine-text" id="engineText">Checking...</span>
+      </div>
+      <div class="engine-actions">
+        <button class="btn-xs btn-outline" id="engineToggleBtn">Start</button>
+        <button class="btn-xs btn-ghost" id="engineTestBtn" title="Run Multimodal Self-Test">⚡ Test</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Container -->
+  <main class="content-container">
+
+    <!-- ==================== VIEW 1: WORKSPACE ==================== -->
+    <section id="view-workspace" class="view active">
+      <!-- Folder Selection Card -->
+      <div class="card folder-card">
+        <div class="card-header">
+          <h2>Source Media Location</h2>
+          <span class="text-muted text-sm">Select any external HDD, SSD, or local folder</span>
+        </div>
+        <div class="folder-picker-row">
+          <button class="btn btn-primary" id="pickFolderBtn">
+            <span class="btn-icon">📁</span> Choose Folder or Drive
+          </button>
+          <div class="folder-input-wrapper">
+            <input type="text" id="manualPathInput" class="folder-path-input" placeholder="Click 'Choose' or paste / type path (e.g. D:\ or E:\Photos)..." spellcheck="false" autocomplete="off">
+            <button type="button" class="btn-input-action" id="applyPathBtn" title="Set and validate path">Set</button>
+          </div>
+        </div>
+        <div class="selected-path-subtext" id="selectedPathDisplay" title="No folder selected">
+          No folder selected. Browse above, paste a path, or click a detected drive below.
+        </div>
+
+        <div class="quick-drives-container" id="quickDrivesContainer">
+          <span class="quick-drives-title">Detected Drives:</span>
+          <div class="quick-drives-list" id="quickDrivesList">
+            <span class="text-muted text-xs">Detecting drives...</span>
+          </div>
+        </div>
+
+        <div class="folder-meta-row">
+          <div class="input-group">
+            <label for="driveLabelInput">Drive Label</label>
+            <input type="text" id="driveLabelInput" placeholder="e.g. DRIVE_01" value="" spellcheck="false">
+          </div>
+
+          <div class="input-group">
+            <label>Scan Scope</label>
+            <div class="segmented-control" id="scopeControl">
+              <button class="segment active" data-limit="25">Pilot Run (25)</button>
+              <button class="segment" data-limit="100">Batch (100)</button>
+              <button class="segment" data-limit="all">Full Folder</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Action Steps Grid -->
+      <div class="actions-grid">
+        <!-- Step 1: Scan & Deduplicate -->
+        <div class="card action-card">
+          <div class="step-badge">Step 1</div>
+          <h3>Scan & Deduplicate</h3>
+          <p class="text-muted">
+            Reads EXIF/probe metadata, hashes files with BLAKE3, clusters bursts, elects sharpest heroes, and identifies exact duplicates.
+          </p>
+          <div class="card-footer">
+            <button class="btn btn-secondary w-full" id="startScanBtn">
+              Start Read-Only Scan
+            </button>
+          </div>
+        </div>
+
+        <!-- Step 2: AI Tag with LFM3 Omni -->
+        <div class="card action-card">
+          <div class="step-badge">Step 2</div>
+          <h3>AI Tag with LFM3 Omni 2B</h3>
+          <p class="text-muted">
+            Multimodal analysis for species, behavior, lighting, aesthetic score (1–5), visual captions, and video ambient audio events.
+          </p>
+          <div class="tag-options-row">
+            <label class="checkbox-label">
+              <input type="checkbox" id="includeAudioCheck" checked>
+              <span>Analyze Video Audio (16 kHz PCM)</span>
+            </label>
+            <label class="checkbox-label">
+              <input type="checkbox" id="retryErrorsCheck">
+              <span>Retry Errored</span>
+            </label>
+          </div>
+          <div class="card-footer">
+            <button class="btn btn-primary w-full" id="startTagBtn">
+              Run Multimodal Tagging
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Live Activity Strip (Collapsible / Active during job) -->
+      <div class="card activity-card hidden" id="activityStrip">
+        <div class="activity-header">
+          <div class="activity-title-row">
+            <span class="spinner" id="activitySpinner"></span>
+            <h3 id="activityTitle">Processing Ingest...</h3>
+            <span class="badge" id="activityTypeBadge">SCAN</span>
+          </div>
+          <div class="activity-controls">
+            <button class="btn btn-danger btn-sm" id="stopJobBtn">Safe Stop</button>
+          </div>
+        </div>
+
+        <!-- Progress Bar -->
+        <div class="progress-bar-track">
+          <div class="progress-bar-fill" id="activityProgressBar" style="width: 0%;"></div>
+        </div>
+
+        <!-- Metrics Strip -->
+        <div class="activity-metrics-row">
+          <div class="metric-item">
+            <span class="metric-label">Processed</span>
+            <span class="metric-val" id="actProcessed">0 / 0</span>
+          </div>
+          <div class="metric-item">
+            <span class="metric-label">Speed</span>
+            <span class="metric-val" id="actSpeed">0.0 / min</span>
+          </div>
+          <div class="metric-item">
+            <span class="metric-label">ETA</span>
+            <span class="metric-val" id="actEta">--</span>
+          </div>
+          <div class="metric-item">
+            <span class="metric-label">Current File</span>
+            <span class="metric-val text-truncate" id="actFile" style="max-width: 280px;">--</span>
+          </div>
+        </div>
+
+        <!-- Live Card: Currently Analyzed Item -->
+        <div class="live-tag-preview hidden" id="liveTagPreview">
+          <div class="live-preview-thumb-wrap">
+            <img id="liveThumb" src="" alt="Active Item Thumbnail">
+          </div>
+          <div class="live-preview-info">
+            <div class="live-preview-top">
+              <span class="live-species" id="liveSpecies">Snow Leopard</span>
+              <span class="live-score" id="liveScore">★ 5/5</span>
+            </div>
+            <div class="live-caption" id="liveCaption">Magnificent predator sitting on rocky ledge during golden hour.</div>
+            <div class="live-audio" id="liveAudio">🔊 Ambient mountain wind, soft breath.</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Scanned Directory Files Panel -->
+      <div class="card workspace-files-card hidden" id="workspaceFilesPanel">
+        <div class="card-header workspace-files-header">
+          <div class="files-header-left">
+            <h3>Scanned Directory Files</h3>
+            <span class="badge" id="scannedFilesCountBadge">0 files</span>
+            <span class="text-muted text-xs folder-hint-text" id="scannedFilesFolderHint"></span>
+          </div>
+          <div class="files-header-right">
+            <button class="btn btn-secondary btn-sm" id="refreshScannedFilesBtn" title="Refresh files list">
+              ↻ Refresh
+            </button>
+          </div>
+        </div>
+
+        <div class="workspace-files-table-container">
+          <table class="workspace-files-table" id="workspaceFilesTable">
+            <thead>
+              <tr>
+                <th class="col-file-name">File Name</th>
+                <th class="col-size">Size</th>
+                <th class="col-date">Date Created</th>
+                <th class="col-metadata">Metadata</th>
+                <th class="col-exif">EXIF Data</th>
+                <th class="col-new-name">New File Name</th>
+                <th class="col-description">Description</th>
+              </tr>
+            </thead>
+            <tbody id="workspaceFilesTableBody">
+              <!-- Dynamically populated via loadWorkspaceFiles -->
+            </tbody>
+          </table>
+          <div class="table-empty-state hidden" id="workspaceFilesEmptyState">
+            No files found for this folder yet. Click "Start Read-Only Scan" above to discover files.
+          </div>
+        </div>
+      </div>
+
+      <!-- Minimal Metrics Row -->
+      <div class="metrics-grid">
+        <div class="metric-card">
+          <div class="metric-num" id="kpiTotalAssets">0</div>
+          <div class="metric-label">Total Assets Ingested</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-num" id="kpiBurstHeroes">0</div>
+          <div class="metric-label">Burst Hero Frames</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-num" id="kpiTagged">0</div>
+          <div class="metric-label">AI Tagged (LFM3 Omni)</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-num" id="kpiReelWorthy">0</div>
+          <div class="metric-label">Reel-Worthy (4–5★)</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 2: EXPLORE ==================== -->
+    <section id="view-explore" class="view">
+      <!-- Search & Filter Controls -->
+      <div class="explore-toolbar">
+        <div class="search-input-wrap">
+          <span class="search-icon">🔍</span>
+          <input type="text" id="searchInput" placeholder="Search species, calls, golden hour, mountain, folder..." spellcheck="false">
+          <button class="clear-search-btn hidden" id="clearSearchBtn">✕</button>
+        </div>
+
+        <div class="filters-row">
+          <div class="filter-pills" id="categoryPills">
+            <button class="pill active" data-category="">All</button>
+            <button class="pill" data-category="mammal">Mammals</button>
+            <button class="pill" data-category="bird">Birds</button>
+            <button class="pill" data-category="landscape">Landscape</button>
+            <button class="pill" data-type="video">Videos</button>
+            <button class="pill" data-reel="1">Reel-Worthy ★</button>
+            <button class="pill" data-audio="1">Has Audio 🔊</button>
+          </div>
+
+          <div class="toolbar-right">
+            <select id="driveSelectFilter" class="select-sm">
+              <option value="">All Drives</option>
+            </select>
+            <select id="sortSelect" class="select-sm">
+              <option value="captured_desc">Captured (Newest)</option>
+              <option value="score_desc">Score (Highest)</option>
+              <option value="newest_tagged">Recently Tagged</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <!-- Assets Grid -->
+      <div class="gallery-wrapper">
+        <div class="gallery-grid" id="galleryGrid">
+          <!-- Populated by JS -->
+        </div>
+
+        <div class="empty-state hidden" id="emptyState">
+          <div class="empty-icon">📷</div>
+          <div class="empty-title">No matching assets found</div>
+          <div class="empty-desc text-muted">Try adjusting your filters or scan a new media folder in the Workspace.</div>
+        </div>
+
+        <!-- Pagination -->
+        <div class="pagination-bar" id="paginationBar">
+          <button class="btn btn-sm btn-outline" id="prevPageBtn">Previous</button>
+          <span class="page-info" id="pageInfo">Page 1 of 1 (0 items)</span>
+          <button class="btn btn-sm btn-outline" id="nextPageBtn">Next</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 3: DRIVES & SYSTEM ==================== -->
+    <section id="view-drives" class="view">
+      <div class="section-title-row">
+        <h2>Registered Drives & Volumes</h2>
+        <span class="text-muted text-sm">Indexed by Windows Volume Serial Number</span>
+      </div>
+
+      <div class="drives-grid" id="drivesGrid">
+        <!-- Drive cards populated by JS -->
+      </div>
+
+      <!-- System Health Checklist -->
+      <div class="card system-card">
+        <div class="card-header">
+          <h2>System Dependencies & Pipeline Status</h2>
+          <button class="btn btn-sm btn-outline" id="refreshHealthBtn">Refresh Status</button>
+        </div>
+        <div class="dependencies-table" id="depsTable">
+          <!-- Populated by JS -->
+        </div>
+      </div>
+
+      <!-- Collapsible Engine Logs Drawer -->
+      <div class="card logs-card">
+        <div class="card-header pointer" id="logsToggleHeader">
+          <div class="logs-title-wrap">
+            <h2>LFM3 Omni Engine Logs</h2>
+            <span class="badge" id="logsBadge">0 lines</span>
+          </div>
+          <span class="collapse-icon" id="logsChevron">▼</span>
+        </div>
+        <div class="logs-drawer" id="logsDrawer">
+          <div class="logs-actions-bar">
+            <button class="btn-xs btn-outline" id="copyLogsBtn">Copy Logs</button>
+            <button class="btn-xs btn-ghost" id="clearLogsViewBtn">Clear View</button>
+          </div>
+          <pre class="logs-terminal" id="logsTerminal">No engine logs yet.</pre>
+        </div>
+      </div>
+
+      <!-- Archive Maintenance & Reset -->
+      <div class="card maintenance-card">
+        <div class="card-header">
+          <div>
+            <h2>Archive Maintenance</h2>
+            <span class="text-muted text-sm">Wipes scanned archive database records and cached previews to start fresh. Source media on drives is never touched.</span>
+          </div>
+          <button class="btn btn-sm btn-outline btn-danger" id="resetArchiveBtn">
+            🗑️ Reset Archive Data
+          </button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ==================== LIGHTBOX & INSPECTOR MODAL ==================== -->
+  <div class="modal-overlay hidden" id="lightboxModal">
+    <div class="lightbox-container">
+      <button class="modal-close-btn" id="closeLightboxBtn" title="Close (Esc)">✕</button>
+
+      <!-- Media Preview (Left / Center) -->
+      <div class="lightbox-media-panel">
+        <div class="media-viewport" id="mediaViewport">
+          <!-- Populated by JS: <img> or <video> -->
+        </div>
+        <!-- Burst Siblings Strip (if member of a burst) -->
+        <div class="burst-strip-wrap hidden" id="burstStripWrap">
+          <div class="burst-strip-label">Burst Frames</div>
+          <div class="burst-strip-thumbnails" id="burstThumbnails">
+            <!-- Populated by JS -->
+          </div>
+        </div>
+      </div>
+
+      <!-- Inspector Sidebar (Right) -->
+      <aside class="lightbox-inspector-panel">
+        <div class="inspector-header">
+          <div class="inspector-species-row">
+            <h2 id="inspectSpecies">Snow Leopard</h2>
+            <div class="stars-display" id="inspectScore">★★★★★</div>
+          </div>
+          <div class="confidence-bar-wrap">
+            <div class="confidence-bar-fill" id="inspectConfidenceBar" style="width: 85%;"></div>
+            <span class="confidence-text" id="inspectConfidenceText">85% confidence</span>
+          </div>
+        </div>
+
+        <!-- Disconnected Drive Warning Banner -->
+        <div class="drive-offline-banner hidden" id="inspectOfflineBanner">
+          <span class="offline-icon">⚠️</span>
+          <span>Source drive <strong id="inspectOfflineDriveLabel"></strong> is disconnected. Full-resolution preview & video playback are offline.</span>
+        </div>
+
+        <div class="inspector-scrollable">
+          <!-- Tag Chips -->
+          <div class="chips-row" id="inspectChips">
+            <span class="chip" id="chipCategory">Mammal</span>
+            <span class="chip" id="chipBehavior">Stalking</span>
+            <span class="chip" id="chipLighting">Golden Hour</span>
+            <span class="chip" id="chipFraming">Eye Level</span>
+          </div>
+
+          <!-- Visual Caption -->
+          <div class="inspector-section">
+            <div class="section-label">Visual Caption</div>
+            <p class="caption-text" id="inspectCaption">--</p>
+          </div>
+
+          <!-- Audio Insights -->
+          <div class="inspector-section" id="inspectAudioSection">
+            <div class="section-label">Audio Insights (Ambient & Events)</div>
+            <div class="audio-box">
+              <div class="audio-summary-text" id="inspectAudioSummary">No ambient audio recorded.</div>
+              <div class="audio-event-chips" id="inspectAudioChips">
+                <!-- event tags like bird_call -->
+              </div>
+              <div class="speech-box hidden" id="inspectSpeechBox">
+                <span class="speech-label">Voice / Speech:</span>
+                <span class="speech-text" id="inspectSpeechText"></span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Video Highlights Timestamps (if video) -->
+          <div class="inspector-section hidden" id="inspectVideoHighlightsSection">
+            <div class="section-label">Video Highlights</div>
+            <div class="highlight-timestamps-list" id="inspectHighlightsList">
+              <!-- Jump buttons: 00:04 - 00:09 (Hawk dives) -->
+            </div>
+          </div>
+
+          <!-- EXIF & File Details -->
+          <div class="inspector-section">
+            <div class="section-label">Camera & File Details</div>
+            <div class="exif-grid">
+              <div class="exif-cell">
+                <span class="exif-k">Camera</span>
+                <span class="exif-v" id="exifCamera">--</span>
+              </div>
+              <div class="exif-cell">
+                <span class="exif-k">Lens</span>
+                <span class="exif-v" id="exifLens">--</span>
+              </div>
+              <div class="exif-cell">
+                <span class="exif-k">Focal Length</span>
+                <span class="exif-v" id="exifFocal">--</span>
+              </div>
+              <div class="exif-cell">
+                <span class="exif-k">Exposure</span>
+                <span class="exif-v" id="exifExposure">--</span>
+              </div>
+              <div class="exif-cell">
+                <span class="exif-k">Captured</span>
+                <span class="exif-v" id="exifCaptured">--</span>
+              </div>
+              <div class="exif-cell">
+                <span class="exif-k">Dimensions</span>
+                <span class="exif-v" id="exifDim">--</span>
+              </div>
+              <div class="exif-cell col-span-2">
+                <span class="exif-k">Folder</span>
+                <span class="exif-v text-truncate" id="exifFolder">--</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Inspector Actions -->
+        <div class="inspector-footer">
+          <button class="btn btn-outline w-full" id="revealInExplorerBtn">
+            📂 Show in Windows Explorer
+          </button>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- ==================== IN-STUDIO FOLDER BROWSER MODAL ==================== -->
+  <div class="modal-overlay hidden" id="folderBrowserModal">
+    <div class="folder-modal-container">
+      <div class="folder-modal-header">
+        <div>
+          <h3>Select Media Folder or Drive</h3>
+          <span class="text-muted text-sm">Browse drives and subfolders instantly</span>
+        </div>
+        <button type="button" class="modal-close-btn static-close" id="closeFolderModalBtn" title="Close (Esc)">✕</button>
+      </div>
+
+      <div class="folder-modal-toolbar">
+        <button type="button" class="btn btn-sm btn-outline" id="folderUpBtn" title="Up to parent folder">↑ Up</button>
+        <div class="folder-breadcrumbs" id="folderBreadcrumbs"></div>
+        <button type="button" class="btn btn-sm btn-ghost" id="nativePickerFallbackBtn" title="Open native Windows Explorer folder dialog">
+          🪟 Native Dialog…
+        </button>
+      </div>
+
+      <div class="folder-modal-list" id="folderBrowserList">
+        <!-- Populated by JS -->
+      </div>
+
+      <div class="folder-modal-footer">
+        <div class="folder-modal-current text-truncate" id="folderModalCurrentPath">
+          Select a drive or folder above
+        </div>
+        <div class="folder-modal-actions">
+          <button type="button" class="btn btn-sm btn-outline" id="cancelFolderModalBtn">Cancel</button>
+          <button type="button" class="btn btn-sm btn-primary" id="selectCurrentFolderBtn" disabled>
+            ✓ Use This Folder
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Notification Toast -->
+  <div class="toast-container" id="toastContainer"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

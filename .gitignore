@@ -1,0 +1,26 @@
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+
+# Local archive database and cache
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/cache/
+data/thumb_cache/
+data/tmp_media/
+data/chungba_archive.db*
+
+# Environment and IDE
+.env
+.venv/
+venv/
+env/
+.idea/
+.vscode/
+Thumbs.db
