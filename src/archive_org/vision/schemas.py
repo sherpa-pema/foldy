@@ -101,9 +101,10 @@ class OmniAssetTag(BaseModel):
         description="1-2 factual sentences describing subject, action, habitat, and composition",
     )
     suggested_filename: str = Field(
-        default="",
+        ...,
+        min_length=3,
         description=(
-            "Concise descriptive-only filename stem (lowercase snake_case, max 50 chars, no date prefix, no extension) "
+            "Required concise descriptive-only filename stem (lowercase snake_case, 3-50 chars, no date prefix, no extension) "
             "describing subject and action/setting, e.g. 'snow_leopard_stalking_ridge' or 'impeyan_pheasant_perched'"
         ),
     )

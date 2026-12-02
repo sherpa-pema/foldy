@@ -248,17 +248,68 @@ class EngineManager:
             "message": "llama-server started but timed out waiting for /health (still loading weights).",
         }
 
+    @staticmethod
+    def _find_external_llama_server_pids(port: int) -> List[int]:
+        """Find running llama-server PIDs (matching port when specified in cmdline)."""
+        pids: List[int] = []
+        if sys.platform == "win32":
+            ps_cmd = (
+                "Get-CimInstance Win32_Process -Filter \"Name = 'llama-server.exe'\" "
+                "| ForEach-Object { \"$($_.ProcessId)|$($_.CommandLine)\" }"
+            )
+            try:
+                res = subprocess.run(
+                    ["powershell", "-NoProfile", "-Command", ps_cmd],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    check=False,
+                )
+                fallback_pids: List[int] = []
+                for line in (res.stdout or "").splitlines():
+                    line = line.strip()
+                    if "|" not in line:
+                        continue
+                    pid_str, cmdline = line.split("|", 1)
+                    try:
+                        pid = int(pid_str.strip())
+                    except ValueError:
+                        continue
+                    if f"--port {port}" in cmdline or f"--port={port}" in cmdline:
+                        pids.append(pid)
+                    else:
+                        fallback_pids.append(pid)
+                if not pids:
+                    pids = fallback_pids
+            except Exception:
+                pass
+        else:
+            try:
+                res = subprocess.run(
+                    ["pgrep", "-f", f"llama-server.*--port[= ]{port}"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    check=False,
+                )
+                for line in (res.stdout or "").splitlines():
+                    try:
+                        pids.append(int(line.strip()))
+                    except ValueError:
+                        continue
+            except Exception:
+                pass
+        return pids
+
     def stop(self) -> Dict[str, Any]:
-        """Gracefully terminate managed llama-server subprocess."""
+        """Gracefully terminate managed or external llama-server subprocesses."""
         with self._lock:
             proc = self.process
             self.process = None
 
-        if proc is None:
-            return {"success": True, "message": "No managed engine was running."}
-
+        stopped_any = False
         try:
-            if proc.poll() is None:
+            if proc is not None and proc.poll() is None:
                 proc.terminate()
                 try:
                     proc.wait(timeout=3.0)
@@ -272,6 +323,31 @@ class EngineManager:
                     else:
                         proc.kill()
                     proc.wait(timeout=2.0)
+                stopped_any = True
+
+            # Also check for an orphaned/external llama-server still holding the port/GPU
+            _, port = parse_host_and_port(self.config.omni.server_url)
+            reachable, _ = check_server_health(self.config.omni.server_url, timeout_sec=0.5)
+            if reachable or not stopped_any:
+                ext_pids = self._find_external_llama_server_pids(port)
+                if proc is not None:
+                    ext_pids = [p for p in ext_pids if p != proc.pid]
+                for pid in ext_pids:
+                    if sys.platform == "win32":
+                        subprocess.run(
+                            ["taskkill", "/F", "/T", "/PID", str(pid)],
+                            capture_output=True,
+                            check=False,
+                        )
+                    else:
+                        os.kill(pid, signal.SIGTERM)
+                    stopped_any = True
+                    with self._lock:
+                        self.logs.append(f"[Engine] Stopped external llama-server (PID {pid}).")
+
+            if not stopped_any:
+                return {"success": True, "message": "No managed engine was running."}
+
             with self._lock:
                 self.logs.append("[Engine] llama-server stopped.")
             return {"success": True, "message": "llama-server stopped successfully."}

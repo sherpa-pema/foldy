@@ -15,11 +15,28 @@ Your task is to analyze media assets (photos and videos) and provide strict, str
 - Output MUST be valid JSON adhering strictly to the requested schema. Do not output conversational filler or prose outside the JSON."""
 
 
-def build_system_prompt(has_audio: bool = False) -> str:
-    """Return tailored system instructions based on media modalities."""
+def build_system_prompt(
+    has_audio: bool = False,
+    species_glossary: Optional[List[str]] = None,
+    location_hints: Optional[List[str]] = None,
+) -> str:
+    """Return tailored system instructions based on media modalities and domain glossary."""
+    parts = [WILDLIFE_SYSTEM_PROMPT]
+    if species_glossary:
+        parts.append(
+            "Preferred Species Glossary (use these exact common names ONLY when visually or audibly supported; never guess): "
+            + ", ".join(species_glossary)
+        )
+    if location_hints:
+        parts.append(
+            "Regional Location Context (for folder/habitat awareness): "
+            + ", ".join(location_hints)
+        )
     if has_audio:
-        return WILDLIFE_SYSTEM_PROMPT + "\nNote: An audio track is attached to this input. Pay close attention to calls, background ambience, and field speech."
-    return WILDLIFE_SYSTEM_PROMPT
+        parts.append(
+            "Note: An audio track is attached to this input. Pay close attention to calls, background ambience, and field speech."
+        )
+    return "\n".join(parts)
 
 
 def build_user_prompt(

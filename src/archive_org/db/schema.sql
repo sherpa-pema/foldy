@@ -84,6 +84,7 @@ CREATE TABLE IF NOT EXISTS assets (
     -- Processing State
     ingest_status TEXT NOT NULL DEFAULT 'pending', -- 'pending', 'ingested', 'error'
     omni_tag_status TEXT NOT NULL DEFAULT 'pending', -- 'pending', 'done', 'skipped_duplicate', 'skipped_non_hero', 'error'
+    custom_filename_stem TEXT,
     error_message TEXT,
     
     UNIQUE(drive_id, rel_path)

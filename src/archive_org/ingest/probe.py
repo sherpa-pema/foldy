@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -41,13 +42,36 @@ def parse_fps(rate_str: Optional[str]) -> Optional[float]:
         return None
 
 
+def find_ffprobe_executable() -> Optional[str]:
+    """Locate ffprobe executable on PATH or common Windows install paths."""
+    found = shutil.which("ffprobe")
+    if found:
+        return found
+
+    candidates = [
+        Path(os.path.expanduser(r"~\AppData\Local\Programs\ffmpeg\bin\ffprobe.exe")),
+        Path(os.path.expanduser(r"~\scoop\shims\ffprobe.exe")),
+        Path(r"C:\ffmpeg\bin\ffprobe.exe"),
+        Path(r"C:\Program Files\ffmpeg\bin\ffprobe.exe"),
+        Path(r"C:\tools\ffmpeg\bin\ffprobe.exe"),
+    ]
+    for c in candidates:
+        if c.is_file():
+            found_str = str(c)
+            parent_dir = str(c.parent)
+            if parent_dir not in os.environ.get("PATH", ""):
+                os.environ["PATH"] = parent_dir + os.pathsep + os.environ.get("PATH", "")
+            return found_str
+    return None
+
+
 def probe_video_audio(file_path: str | Path) -> VideoAudioProbe:
     """
     Run ffprobe to extract video dimensions, codecs, duration, framerate,
     and audio presence/codec details.
     """
     path = Path(file_path)
-    ffprobe_cmd = shutil.which("ffprobe") or "ffprobe"
+    ffprobe_cmd = find_ffprobe_executable() or "ffprobe"
 
     cmd = [
         ffprobe_cmd,

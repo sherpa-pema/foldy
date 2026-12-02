@@ -11,12 +11,13 @@ import logging
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 import string
 import subprocess
 import sys
-from typing import Any, AsyncGenerator, Dict, List, Optional
+from typing import Any, AsyncGenerator, Dict, List, Literal, Optional
 
 logger = logging.getLogger("archive_org.ui.app")
 
@@ -51,6 +52,43 @@ class TagJobRequest(BaseModel):
     limit: Optional[int] = None
     include_audio: bool = True
     retry_errors: bool = False
+    force_retag: bool = False
+
+
+class RetagAssetRequest(BaseModel):
+    include_audio: bool = True
+
+
+class UpdateFilenameRequest(BaseModel):
+    new_stem: str
+
+
+class BatchRenameRequest(BaseModel):
+    drive_id: int
+    asset_ids: Optional[List[int]] = None
+
+
+class BulkNameRequest(BaseModel):
+    drive_id: int
+    asset_ids: List[int]
+    mode: Literal["template", "find_replace", "affix", "reset"]
+    template: Optional[str] = None
+    find_text: Optional[str] = None
+    replace_text: Optional[str] = None
+    prefix: Optional[str] = None
+    suffix: Optional[str] = None
+
+
+class ExportXmpRequest(BaseModel):
+    drive_id: int
+    only_tagged: bool = True
+
+
+class QuarantineRequest(BaseModel):
+    drive_id: int
+    target_type: Literal["duplicates", "burst_non_heroes"]
+    asset_ids: Optional[List[int]] = None
+    dry_run: bool = False
 
 
 class OrganizePreviewRequest(BaseModel):
@@ -631,6 +669,7 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
             limit=req.limit,
             include_audio=req.include_audio,
             retry_errors=req.retry_errors,
+            force_retag=req.force_retag,
         )
         if not ok:
             raise HTTPException(status_code=400, detail=msg)
@@ -808,20 +847,24 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
 
                 sql = """
                     SELECT 
-                        a.id, a.drive_id, a.file_name, a.rel_path, a.ext, a.media_type,
+                        a.id, a.drive_id, a.group_id, a.file_name, a.rel_path, a.ext, a.media_type,
                         a.file_size, a.file_created_at_utc, a.mtime_utc, a.captured_at_utc,
                         a.width, a.height, a.duration_sec, a.fps, a.has_audio, a.audio_codec,
-                        a.is_burst_hero, a.is_duplicate_of_asset_id, a.omni_tag_status,
+                        a.is_burst_hero, a.is_duplicate_of_asset_id, a.omni_tag_status, a.custom_filename_stem, a.error_message,
                         a.camera_make, a.camera_model, a.lens_model, a.focal_length_mm,
                         a.iso, a.shutter_speed, a.aperture, a.gps_lat, a.gps_lon,
-                        COALESCE(t.suggested_filename, ht.suggested_filename, dt.suggested_filename, '') as suggested_filename,
+                        COALESCE(NULLIF(TRIM(a.custom_filename_stem), ''), NULLIF(TRIM(t.suggested_filename), ''), NULLIF(TRIM(ht.suggested_filename), ''), NULLIF(TRIM(dt.suggested_filename), ''), '') as suggested_filename,
                         COALESCE(t.visual_caption, ht.visual_caption, dt.visual_caption, '') as visual_caption,
-                        COALESCE(t.species_common, ht.species_common, dt.species_common, '') as species_common
+                        COALESCE(t.species_common, ht.species_common, dt.species_common, '') as species_common,
+                        COALESCE(dup_d.label, '') as duplicate_of_label,
+                        COALESCE(dup.file_name, '') as duplicate_of_name
                     FROM assets a
                     LEFT JOIN omni_tags t ON a.id = t.asset_id
                     LEFT JOIN bursts b ON a.burst_id = b.id
                     LEFT JOIN omni_tags ht ON b.hero_asset_id = ht.asset_id
                     LEFT JOIN omni_tags dt ON a.is_duplicate_of_asset_id = dt.asset_id
+                    LEFT JOIN assets dup ON a.is_duplicate_of_asset_id = dup.id
+                    LEFT JOIN drives dup_d ON dup.drive_id = dup_d.id
                     WHERE a.drive_id = ? AND a.ingest_status = 'ingested'
                     ORDER BY a.id ASC
                 """
@@ -872,10 +915,16 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
                             "gps_lon": r["gps_lon"],
                             "summary": _format_exif_summary(r),
                         },
+                        "suggested_stem": sug_stem,
+                        "is_custom_name": bool((r.get("custom_filename_stem") or "").strip()),
                         "new_file_name": new_file_name,
+                        "group_id": r["group_id"],
+                        "error_message": r.get("error_message") or "",
                         "description": caption,
                         "species_common": r["species_common"],
                         "tag_status": r["omni_tag_status"],
+                        "duplicate_of_label": r.get("duplicate_of_label") or "",
+                        "duplicate_of_name": r.get("duplicate_of_name") or "",
                     })
 
                 return {
@@ -887,6 +936,209 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
                 }
 
         return await asyncio.to_thread(_fetch)
+
+    @app.post("/api/workspace/bulk-name")
+    async def bulk_name_assets(req: BulkNameRequest) -> Dict[str, Any]:
+        """Bulk-update custom_filename_stem via template, find/replace, affix, or reset."""
+        from archive_org.organizer.rules import sanitize_path_segment
+
+        if not req.asset_ids:
+            return {"updated_count": 0, "skipped_count": 0}
+
+        def _bulk() -> Dict[str, Any]:
+            updated_count = 0
+            skipped_count = 0
+            seen_groups: set[int] = set()
+
+            with db_manager.transaction() as conn:
+                cur = conn.cursor()
+                placeholders = ",".join("?" for _ in req.asset_ids)
+                cur.execute(
+                    f"""
+                    SELECT
+                        a.id, a.group_id, a.file_name, a.captured_at_utc, a.mtime_utc,
+                        a.custom_filename_stem,
+                        COALESCE(NULLIF(TRIM(t.suggested_filename), ''), NULLIF(TRIM(ht.suggested_filename), ''), NULLIF(TRIM(dt.suggested_filename), ''), '') as ai_stem,
+                        COALESCE(t.species_common, ht.species_common, dt.species_common, 'unidentified') as species_common,
+                        COALESCE(t.category, ht.category, dt.category, 'uncategorized') as category,
+                        COALESCE(t.aesthetic_score, ht.aesthetic_score, dt.aesthetic_score, 0) as aesthetic_score
+                    FROM assets a
+                    LEFT JOIN omni_tags t ON a.id = t.asset_id
+                    LEFT JOIN bursts b ON a.burst_id = b.id
+                    LEFT JOIN omni_tags ht ON b.hero_asset_id = ht.asset_id
+                    LEFT JOIN omni_tags dt ON a.is_duplicate_of_asset_id = dt.asset_id
+                    WHERE a.drive_id = ? AND a.id IN ({placeholders})
+                    ORDER BY (t.asset_id IS NOT NULL) DESC, a.id ASC
+                    """,
+                    [req.drive_id, *req.asset_ids],
+                )
+                rows = cur.fetchall()
+
+                for r in rows:
+                    gid = r["group_id"]
+                    if gid is not None:
+                        if gid in seen_groups:
+                            continue
+                        seen_groups.add(gid)
+
+                    if req.mode == "reset":
+                        if gid is not None:
+                            cur.execute(
+                                "UPDATE assets SET custom_filename_stem = NULL WHERE group_id = ?",
+                                (gid,),
+                            )
+                        else:
+                            cur.execute(
+                                "UPDATE assets SET custom_filename_stem = NULL WHERE id = ?",
+                                (r["id"],),
+                            )
+                        updated_count += 1
+                        continue
+
+                    orig_stem = Path(r["file_name"]).stem
+                    ai_stem = r["ai_stem"] or orig_stem
+                    current_stem = (r["custom_filename_stem"] or "").strip() or ai_stem
+
+                    if req.mode == "template":
+                        tpl = (req.template or "").strip()
+                        if not tpl:
+                            skipped_count += 1
+                            continue
+
+                        ts_raw = r["captured_at_utc"] or r["mtime_utc"]
+                        dt = None
+                        if ts_raw:
+                            try:
+                                dt = datetime.fromisoformat(str(ts_raw).replace("Z", "+00:00"))
+                            except Exception:
+                                dt = None
+                        yyyy = f"{dt.year:04d}" if dt else "UnknownYear"
+                        mm = f"{dt.month:02d}" if dt else "00"
+                        dd = f"{dt.day:02d}" if dt else "00"
+                        yyyymm = f"{yyyy}{mm}" if dt else "UnknownDate"
+                        yyyymmdd = f"{yyyy}{mm}{dd}" if dt else "UnknownDate"
+                        yyyy_mm_dd = f"{yyyy}-{mm}-{dd}" if dt else "UnknownDate"
+                        score_val = int(round(r["aesthetic_score"] or 0))
+                        species_val = sanitize_path_segment(r["species_common"], fallback="unidentified").lower()
+                        cat_val = sanitize_path_segment(r["category"], fallback="uncategorized").lower()
+
+                        candidate = tpl
+                        for tok, val in {
+                            "{suggested_filename}": ai_stem,
+                            "{orig_stem}": orig_stem,
+                            "{species}": species_val,
+                            "{category}": cat_val,
+                            "{YYYYMMDD}": yyyymmdd,
+                            "{YYYYMM}": yyyymm,
+                            "{YYYY-MM-DD}": yyyy_mm_dd,
+                            "{YYYY}": yyyy,
+                            "{score}": str(score_val),
+                        }.items():
+                            candidate = candidate.replace(tok, val)
+                    elif req.mode == "find_replace":
+                        find_txt = req.find_text or ""
+                        if not find_txt:
+                            skipped_count += 1
+                            continue
+                        candidate = re.sub(re.escape(find_txt), req.replace_text or "", current_stem, flags=re.IGNORECASE)
+                    elif req.mode == "affix":
+                        pre = req.prefix or ""
+                        suf = req.suffix or ""
+                        if not pre and not suf:
+                            skipped_count += 1
+                            continue
+                        candidate = f"{pre}{current_stem}{suf}"
+                    else:
+                        skipped_count += 1
+                        continue
+
+                    sanitized = sanitize_path_segment(candidate, fallback="")[:120].rstrip("._ ")
+                    if not sanitized:
+                        skipped_count += 1
+                        continue
+
+                    if gid is not None:
+                        cur.execute(
+                            "UPDATE assets SET custom_filename_stem = ? WHERE group_id = ?",
+                            (sanitized, gid),
+                        )
+                    else:
+                        cur.execute(
+                            "UPDATE assets SET custom_filename_stem = ? WHERE id = ?",
+                            (sanitized, r["id"]),
+                        )
+                    updated_count += 1
+
+            return {"updated_count": updated_count, "skipped_count": skipped_count}
+
+        return await asyncio.to_thread(_bulk)
+
+    @app.post("/api/workspace/batch-rename/preview")
+    async def preview_batch_rename(req: BatchRenameRequest) -> Dict[str, Any]:
+        """Dry-run in-place batch rename plan for workspace files."""
+        from archive_org.organizer.planner import create_in_place_rename_plan
+
+        def _preview() -> Dict[str, Any]:
+            plan = create_in_place_rename_plan(
+                db_manager,
+                drive_id=req.drive_id,
+                asset_ids=req.asset_ids,
+            )
+            return {
+                "run_id": plan.run_id,
+                "total_assets": plan.total_assets,
+                "total_groups": plan.total_groups,
+                "collisions_resolved": plan.collisions_resolved,
+                "skipped_count": len(plan.skipped_assets),
+                "operations": [
+                    {
+                        "asset_id": op.asset_id,
+                        "old_name": op.old_abs_path.name,
+                        "new_name": op.new_abs_path.name,
+                        "old_path": str(op.old_abs_path),
+                        "new_path": str(op.new_abs_path),
+                        "collision_resolved": op.collision_resolved,
+                    }
+                    for op in plan.operations[:500]
+                ],
+            }
+
+        try:
+            return await asyncio.to_thread(_preview)
+        except ValueError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=str(e))
+
+    @app.post("/api/workspace/batch-rename/execute")
+    async def execute_batch_rename(req: BatchRenameRequest) -> Dict[str, Any]:
+        """Execute in-place batch rename with two-way rename_journal for undo."""
+        from archive_org.organizer.engine import RelocationEngine
+        from archive_org.organizer.planner import create_in_place_rename_plan
+
+        def _exec() -> Dict[str, Any]:
+            plan = create_in_place_rename_plan(
+                db_manager,
+                drive_id=req.drive_id,
+                asset_ids=req.asset_ids,
+            )
+            engine = RelocationEngine(db_manager)
+            report = engine.execute_plan(plan)
+            return {
+                "success": report.failed_count == 0,
+                "run_id": report.run_id,
+                "total_planned": report.total_planned,
+                "success_count": report.success_count,
+                "failed_count": report.failed_count,
+                "errors": report.errors,
+            }
+
+        try:
+            return await asyncio.to_thread(_exec)
+        except ValueError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=str(e))
 
     # -------------------------------------------------------------------------
     # 4. Media Organization & Relocation
@@ -982,6 +1234,146 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
         engine = RelocationEngine(db_manager)
         runs = await asyncio.to_thread(engine.list_runs)
         return {"runs": runs}
+
+    @app.post("/api/export/xmp")
+    async def export_xmp(req: ExportXmpRequest) -> Dict[str, Any]:
+        """Write non-destructive .xmp sidecars alongside tagged photos/RAWs."""
+        from archive_org.export.exporters import export_xmp_sidecars
+
+        try:
+            return await asyncio.to_thread(
+                export_xmp_sidecars,
+                db_manager,
+                drive_id=req.drive_id,
+                only_tagged=req.only_tagged,
+            )
+        except ValueError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=str(e))
+
+    @app.get("/api/export/highlights.csv")
+    async def export_highlights_csv(
+        drive_label: Optional[str] = None,
+        min_score: Optional[int] = None,
+    ) -> Response:
+        """Download DaVinci Resolve / NLE video highlights CSV."""
+        from archive_org.export.exporters import build_video_highlights_csv
+
+        csv_text = await asyncio.to_thread(
+            build_video_highlights_csv,
+            db_manager,
+            drive_label=drive_label or None,
+            min_score=min_score,
+        )
+        return Response(
+            content=csv_text.encode("utf-8"),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="foldy_video_highlights.csv"'},
+        )
+
+    @app.get("/api/cleanup/candidates")
+    async def get_cleanup_candidates(drive_id: int) -> Dict[str, Any]:
+        """List exact duplicates and burst non-heroes eligible for safe quarantine."""
+        def _fetch() -> Dict[str, Any]:
+            with db_manager.get_connection() as conn:
+                cur = conn.cursor()
+                dups = [
+                    dict(r)
+                    for r in cur.execute(
+                        """
+                        SELECT a.id, a.file_name, a.rel_path, a.file_size,
+                               COALESCE(orig_d.label, '') as original_drive_label,
+                               COALESCE(orig.file_name, '') as original_file_name
+                        FROM assets a
+                        LEFT JOIN assets orig ON a.is_duplicate_of_asset_id = orig.id
+                        LEFT JOIN drives orig_d ON orig.drive_id = orig_d.id
+                        WHERE a.drive_id = ?
+                          AND a.ingest_status = 'ingested'
+                          AND a.is_duplicate_of_asset_id IS NOT NULL
+                          AND a.rel_path NOT LIKE '_Foldy_Quarantine/%'
+                        ORDER BY a.id ASC
+                        """,
+                        (drive_id,),
+                    ).fetchall()
+                ]
+                non_heroes = [
+                    dict(r)
+                    for r in cur.execute(
+                        """
+                        SELECT a.id, a.file_name, a.rel_path, a.file_size, a.sharpness_score,
+                               COALESCE(hero.file_name, '') as hero_file_name,
+                               hero.sharpness_score as hero_sharpness_score
+                        FROM assets a
+                        LEFT JOIN bursts b ON a.burst_id = b.id
+                        LEFT JOIN assets hero ON b.hero_asset_id = hero.id
+                        WHERE a.drive_id = ?
+                          AND a.ingest_status = 'ingested'
+                          AND a.burst_id IS NOT NULL
+                          AND a.is_burst_hero = 0
+                          AND a.rel_path NOT LIKE '_Foldy_Quarantine/%'
+                        ORDER BY a.id ASC
+                        """,
+                        (drive_id,),
+                    ).fetchall()
+                ]
+                return {
+                    "duplicates": dups,
+                    "duplicate_bytes": sum(int(d.get("file_size") or 0) for d in dups),
+                    "burst_non_heroes": non_heroes,
+                    "non_hero_bytes": sum(int(n.get("file_size") or 0) for n in non_heroes),
+                }
+
+        return await asyncio.to_thread(_fetch)
+
+    @app.post("/api/cleanup/quarantine")
+    async def execute_quarantine(req: QuarantineRequest) -> Dict[str, Any]:
+        """Preview or execute reversible quarantine of duplicates or burst non-heroes."""
+        from archive_org.organizer.planner import create_quarantine_plan
+
+        def _run() -> Dict[str, Any]:
+            plan = create_quarantine_plan(
+                db_manager,
+                drive_id=req.drive_id,
+                target_type=req.target_type,
+                asset_ids=req.asset_ids,
+            )
+            sample_ops = [
+                {
+                    "asset_id": op.asset_id,
+                    "old_path": str(op.old_abs_path),
+                    "new_path": str(op.new_abs_path),
+                    "collision_resolved": op.collision_resolved,
+                }
+                for op in plan.operations[:50]
+            ]
+            if req.dry_run:
+                return {
+                    "dry_run": True,
+                    "run_id": plan.run_id,
+                    "total_assets": plan.total_assets,
+                    "total_groups": plan.total_groups,
+                    "sample_operations": sample_ops,
+                }
+            engine = RelocationEngine(db_manager)
+            report = engine.execute_plan(plan)
+            return {
+                "dry_run": False,
+                "success": report.failed_count == 0,
+                "run_id": report.run_id,
+                "total_planned": report.total_planned,
+                "success_count": report.success_count,
+                "failed_count": report.failed_count,
+                "errors": report.errors,
+                "sample_operations": sample_ops,
+            }
+
+        try:
+            return await asyncio.to_thread(_run)
+        except ValueError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=str(e))
 
     # -------------------------------------------------------------------------
     # 5. Drives Management
@@ -1158,7 +1550,7 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
                 COALESCE(t.reel_worthy, ht.reel_worthy, dt.reel_worthy, 0) as reel_worthy,
                 COALESCE(t.visual_caption, ht.visual_caption, dt.visual_caption, '') as visual_caption,
                 COALESCE(t.audio_summary, ht.audio_summary, dt.audio_summary, '') as audio_summary,
-                COALESCE(t.suggested_filename, ht.suggested_filename, dt.suggested_filename, '') as suggested_filename,
+                COALESCE(NULLIF(TRIM(a.custom_filename_stem), ''), NULLIF(TRIM(t.suggested_filename), ''), NULLIF(TRIM(ht.suggested_filename), ''), NULLIF(TRIM(dt.suggested_filename), ''), '') as suggested_filename,
                 a.ext,
                 CASE 
                     WHEN t.species_common IS NOT NULL THEN 'direct'
@@ -1231,6 +1623,106 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
             "page_size": page_size,
             "total_pages": total_pages,
         }
+
+    @app.patch("/api/assets/{asset_id}/filename")
+    async def update_asset_filename(asset_id: int, req: UpdateFilenameRequest) -> Dict[str, Any]:
+        """Save or clear a user-edited custom filename stem (synchronized across group_id)."""
+        from archive_org.organizer.rules import sanitize_path_segment
+
+        def _update() -> Dict[str, Any]:
+            with db_manager.transaction() as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    """
+                    SELECT a.id, a.group_id, a.ext, a.is_duplicate_of_asset_id, a.burst_id,
+                           COALESCE(NULLIF(TRIM(t.suggested_filename), ''), NULLIF(TRIM(ht.suggested_filename), ''), NULLIF(TRIM(dt.suggested_filename), ''), '') as ai_stem
+                    FROM assets a
+                    LEFT JOIN omni_tags t ON a.id = t.asset_id
+                    LEFT JOIN bursts b ON a.burst_id = b.id
+                    LEFT JOIN omni_tags ht ON b.hero_asset_id = ht.asset_id
+                    LEFT JOIN omni_tags dt ON a.is_duplicate_of_asset_id = dt.asset_id
+                    WHERE a.id = ?
+                    """,
+                    (asset_id,),
+                )
+                row = cur.fetchone()
+                if not row:
+                    raise HTTPException(status_code=404, detail="Asset not found")
+
+                ext = row["ext"] or ""
+                raw = (req.new_stem or "").strip()
+
+                if not raw:
+                    custom_val: Optional[str] = None
+                    effective_stem = row["ai_stem"] or ""
+                else:
+                    if ext and raw.lower().endswith(ext.lower()):
+                        raw = raw[: -len(ext)]
+                    sanitized = sanitize_path_segment(raw, fallback="")[:120].rstrip("._ ")
+                    if not sanitized:
+                        raise HTTPException(
+                            status_code=400,
+                            detail="Filename contains no valid characters after sanitization.",
+                        )
+                    custom_val = sanitized
+                    effective_stem = sanitized
+
+                if row["group_id"] is not None:
+                    cur.execute(
+                        "UPDATE assets SET custom_filename_stem = ? WHERE group_id = ?",
+                        (custom_val, row["group_id"]),
+                    )
+                else:
+                    cur.execute(
+                        "UPDATE assets SET custom_filename_stem = ? WHERE id = ?",
+                        (custom_val, asset_id),
+                    )
+
+                return {
+                    "asset_id": asset_id,
+                    "custom_filename_stem": custom_val or "",
+                    "effective_stem": effective_stem,
+                    "ext": ext,
+                    "new_file_name": f"{effective_stem}{ext}" if effective_stem else "",
+                    "is_custom": custom_val is not None,
+                }
+
+        return await asyncio.to_thread(_update)
+
+    @app.post("/api/assets/{asset_id}/retag")
+    async def retag_single_asset(
+        asset_id: int,
+        req: Optional[RetagAssetRequest] = None,
+    ) -> Dict[str, Any]:
+        """Run multimodal tagging on a single asset on demand."""
+        curr = job_manager.get_current()
+        if curr and curr.get("status") in ("running", "stopping"):
+            raise HTTPException(
+                status_code=409,
+                detail="A background job is currently running. Please wait or stop it first.",
+            )
+        status = await asyncio.to_thread(engine_manager.get_status)
+        if not status.get("reachable"):
+            raise HTTPException(
+                status_code=400,
+                detail="LFM3 Omni Engine is not reachable. Start it before re-tagging.",
+            )
+
+        include_audio = req.include_audio if req else True
+        from archive_org.vision.pipeline import OmniVisionAgent
+
+        agent = OmniVisionAgent(db_manager, config)
+        try:
+            result = await asyncio.to_thread(
+                agent.tag_single_asset,
+                asset_id=asset_id,
+                no_audio=not include_audio,
+            )
+            return {"success": True, **result}
+        except ValueError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=str(e))
 
     @app.get("/api/assets/{asset_id}")
     async def get_asset_detail(asset_id: int) -> Dict[str, Any]:

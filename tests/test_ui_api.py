@@ -87,13 +87,14 @@ def test_engine_manager_lifecycle(tmp_path: Path):
     cfg = AppConfig(
         omni=OmniConfig(
             model_dir=str(model_dir),
-            server_url="http://127.0.0.1:4212/v1",
+            server_url="http://127.0.0.1:49999/v1",
         )
     )
     mgr = EngineManager(cfg)
 
     # Status when stopped
-    status = mgr.get_status()
+    with patch("archive_org.ui.engine.check_server_health", return_value=(False, "Stopped")):
+        status = mgr.get_status()
     assert status["reachable"] is False
     assert status["managed_by_ui"] is False
     assert status["model_file"] == "LFM3-Omni-2B-F16.gguf"
@@ -113,6 +114,29 @@ def test_engine_manager_lifecycle(tmp_path: Path):
     stop_res = mgr.stop()
     assert stop_res["success"] is True
     assert mgr.is_managed_running() is False
+
+
+def test_engine_manager_stops_external_process(tmp_path: Path):
+    """stop() must also terminate orphaned/external llama-server processes when self.process is None."""
+    import sys
+
+    cfg = AppConfig(omni=OmniConfig(server_url="http://127.0.0.1:49999/v1"))
+    mgr = EngineManager(cfg)
+    assert mgr.process is None
+
+    with patch("archive_org.ui.engine.check_server_health", return_value=(True, "OK")):
+        with patch.object(mgr, "_find_external_llama_server_pids", return_value=[98765]):
+            with patch("subprocess.run") as mock_run:
+                res = mgr.stop()
+
+    assert res["success"] is True
+    assert "stopped successfully" in res["message"].lower()
+    if sys.platform == "win32":
+        mock_run.assert_called_once_with(
+            ["taskkill", "/F", "/T", "/PID", "98765"],
+            capture_output=True,
+            check=False,
+        )
 
 
 def test_scan_job_and_assets_api(test_app_and_client, synthetic_drive: Path):

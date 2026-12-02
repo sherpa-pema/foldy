@@ -10,6 +10,9 @@
     activeTab: "workspace",
     selectedPath: null,
     selectedDriveLabel: "",
+    activeDriveId: null,
+    lastRenameRunId: null,
+    workspaceFiles: [],
     scanLimit: 25,
     engineStatus: { reachable: false, managed_by_ui: false, logs: [] },
     currentJob: null,
@@ -31,6 +34,7 @@
       currentPath: "",
       parentPath: null,
       atRoot: true,
+      target: "workspace",
     },
   };
 
@@ -54,6 +58,49 @@
     startTagBtn: document.getElementById("startTagBtn"),
     includeAudioCheck: document.getElementById("includeAudioCheck"),
     retryErrorsCheck: document.getElementById("retryErrorsCheck"),
+    forceRetagCheck: document.getElementById("forceRetagCheck"),
+    batchRenameBtn: document.getElementById("batchRenameBtn"),
+    undoRenameBtn: document.getElementById("undoRenameBtn"),
+    selectAllFilesCheck: document.getElementById("selectAllFilesCheck"),
+    batchRenameModal: document.getElementById("batchRenameModal"),
+    closeBatchRenameModalBtn: document.getElementById("closeBatchRenameModalBtn"),
+    cancelBatchRenameBtn: document.getElementById("cancelBatchRenameBtn"),
+    confirmBatchRenameBtn: document.getElementById("confirmBatchRenameBtn"),
+    batchRenameSummary: document.getElementById("batchRenameSummary"),
+    batchRenameDiffBody: document.getElementById("batchRenameDiffBody"),
+    toggleNamingToolsBtn: document.getElementById("toggleNamingToolsBtn"),
+    namingToolsBar: document.getElementById("namingToolsBar"),
+    bulkTemplateInput: document.getElementById("bulkTemplateInput"),
+    applyBulkTemplateBtn: document.getElementById("applyBulkTemplateBtn"),
+    bulkFindInput: document.getElementById("bulkFindInput"),
+    bulkReplaceInput: document.getElementById("bulkReplaceInput"),
+    applyBulkFindReplaceBtn: document.getElementById("applyBulkFindReplaceBtn"),
+    bulkPrefixInput: document.getElementById("bulkPrefixInput"),
+    bulkSuffixInput: document.getElementById("bulkSuffixInput"),
+    applyBulkAffixBtn: document.getElementById("applyBulkAffixBtn"),
+    resetBulkNamesBtn: document.getElementById("resetBulkNamesBtn"),
+    orgDriveSelect: document.getElementById("orgDriveSelect"),
+    orgTargetRootInput: document.getElementById("orgTargetRootInput"),
+    orgBrowseTargetBtn: document.getElementById("orgBrowseTargetBtn"),
+    orgModeSelect: document.getElementById("orgModeSelect"),
+    orgPatternInput: document.getElementById("orgPatternInput"),
+    orgMinScoreSelect: document.getElementById("orgMinScoreSelect"),
+    orgCategorySelect: document.getElementById("orgCategorySelect"),
+    orgOnlyTaggedCheck: document.getElementById("orgOnlyTaggedCheck"),
+    orgPreviewBtn: document.getElementById("orgPreviewBtn"),
+    orgExecuteBtn: document.getElementById("orgExecuteBtn"),
+    orgPreviewBox: document.getElementById("orgPreviewBox"),
+    orgPreviewKpis: document.getElementById("orgPreviewKpis"),
+    orgPreviewTableBody: document.getElementById("orgPreviewTableBody"),
+    refreshOrgHistoryBtn: document.getElementById("refreshOrgHistoryBtn"),
+    orgHistoryTableBody: document.getElementById("orgHistoryTableBody"),
+    exportHighlightsCsvBtn: document.getElementById("exportHighlightsCsvBtn"),
+    writeXmpSidecarsBtn: document.getElementById("writeXmpSidecarsBtn"),
+    refreshCleanupBtn: document.getElementById("refreshCleanupBtn"),
+    cleanupDuplicatesSummary: document.getElementById("cleanupDuplicatesSummary"),
+    cleanupNonHeroesSummary: document.getElementById("cleanupNonHeroesSummary"),
+    cleanupDuplicatesBtn: document.getElementById("cleanupDuplicatesBtn"),
+    cleanupNonHeroesBtn: document.getElementById("cleanupNonHeroesBtn"),
     activityStrip: document.getElementById("activityStrip"),
     activityTitle: document.getElementById("activityTitle"),
     activityTypeBadge: document.getElementById("activityTypeBadge"),
@@ -192,6 +239,9 @@
     } else if (tabName === "explore") {
       fetchDrivesList();
       fetchAssets();
+    } else if (tabName === "organize") {
+      loadOrganizeDrives().then(loadCleanupCandidates);
+      loadOrganizeHistory();
     } else if (tabName === "drives") {
       fetchDrivesList();
       fetchHealthAndKPIs();
@@ -526,6 +576,12 @@
     el.selectCurrentFolderBtn.addEventListener("click", async () => {
       const chosen = state.folderBrowser.currentPath;
       if (!chosen) return;
+      if (state.folderBrowser.target === "organize") {
+        if (el.orgTargetRootInput) el.orgTargetRootInput.value = chosen;
+        state.folderBrowser.target = "workspace";
+        closeFolderBrowserModal();
+        return;
+      }
       el.selectCurrentFolderBtn.disabled = true;
       const ok = await applyManualPath(chosen);
       el.selectCurrentFolderBtn.disabled = false;
@@ -712,6 +768,7 @@
     const label = el.driveLabelInput.value.trim() || null;
     const includeAudio = el.includeAudioCheck.checked;
     const retryErrors = el.retryErrorsCheck.checked;
+    const forceRetag = el.forceRetagCheck ? el.forceRetagCheck.checked : false;
 
     setJobActionButtons(true, "tag");
     el.activityStrip.classList.remove("hidden");
@@ -730,6 +787,7 @@
           limit: state.scanLimit,
           include_audio: includeAudio,
           retry_errors: retryErrors,
+          force_retag: forceRetag,
         }),
       });
       const data = await res.json();
@@ -837,8 +895,20 @@
             setTimeout(() => rowElem.classList.remove("row-just-tagged"), 1800);
           }
           if (rowNameCell && (p.new_file_name || p.suggested_filename)) {
-            const cleanName = p.new_file_name || p.suggested_filename;
-            rowNameCell.innerHTML = `<span class="new-filename-badge">${escapeHtml(cleanName)}</span>`;
+            const cleanFull = p.new_file_name || p.suggested_filename;
+            const input = rowNameCell.querySelector(".new-name-input");
+            if (input) {
+              if (document.activeElement !== input) {
+                const ext = input.dataset.ext || "";
+                const stem = ext && cleanFull.toLowerCase().endsWith(ext.toLowerCase())
+                  ? cleanFull.slice(0, -ext.length)
+                  : cleanFull;
+                input.value = stem;
+                input.dataset.origStem = stem;
+              }
+            } else {
+              rowNameCell.innerHTML = `<span class="new-filename-badge">${escapeHtml(cleanFull)}</span>`;
+            }
           }
           if (rowDescCell && (p.description || p.caption)) {
             const desc = p.description || p.caption;
@@ -864,10 +934,23 @@
           showToast(`Job error: ${errMsg}`, "error");
         } else {
           el.activityProgressBar.style.width = "100%";
-          el.activityTitle.textContent =
-            job.status === "cancelled"
-              ? "Job Stopped by User"
-              : `Job Completed: ${job.processed} file${job.processed === 1 ? "" : "s"} processed`;
+          if (job.status === "cancelled") {
+            el.activityTitle.textContent = "Job Stopped by User";
+          } else if (job.type === "tag" && job.processed === 0 && (job.errors_count || 0) === 0) {
+            const skip = (job.summary && job.summary.skip_summary) || {};
+            const parts = [];
+            if (skip.skipped_duplicate) parts.push(`${skip.skipped_duplicate} skipped as duplicates`);
+            if (skip.already_done) parts.push(`${skip.already_done} already tagged`);
+            if (skip.skipped_non_hero) parts.push(`${skip.skipped_non_hero} burst non-heroes`);
+            if (skip.errored) parts.push(`${skip.errored} errored`);
+            const detail = parts.length
+              ? `0 pending files — ${parts.join(", ")}. Check "Force Re-tag" to analyze them again.`
+              : '0 pending files to tag. Check "Force Re-tag" to re-analyze existing files.';
+            el.activityTitle.textContent = detail;
+            showToast(detail, "info");
+          } else {
+            el.activityTitle.textContent = `Job Completed: ${job.processed} file${job.processed === 1 ? "" : "s"} processed`;
+          }
           el.actProcessed.textContent = `${job.processed} / ${job.processed} (100%)`;
           el.actEta.textContent = "Done";
         }
@@ -1448,7 +1531,9 @@
       if (!res.ok) return;
       const data = await res.json();
 
-      renderWorkspaceFilesTable(data.files || [], data.drive_root || folder);
+      state.activeDriveId = data.drive_id || null;
+      state.workspaceFiles = data.files || [];
+      renderWorkspaceFilesTable(state.workspaceFiles, data.drive_root || folder);
     } catch (err) {
       console.warn("Could not load workspace files:", err);
     }
@@ -1478,6 +1563,7 @@
         el.workspaceFilesEmptyState.classList.remove("hidden");
       }
       if (el.workspaceFilesTableBody) el.workspaceFilesTableBody.innerHTML = "";
+      updateBatchRenameButton();
       return;
     }
 
@@ -1490,15 +1576,58 @@
       tr.id = `ws-file-row-${f.id}`;
       tr.className = "ws-file-row";
 
-      const newNameDisplay = f.new_file_name
-        ? `<span class="new-filename-badge">${escapeHtml(f.new_file_name)}</span>`
-        : `<span class="col-blank-hint">-</span>`;
+      const isError = f.tag_status === "error";
+      const isDuplicate = f.tag_status === "skipped_duplicate";
+      const errMsg = f.error_message || "Tagging failed";
+      const dupTarget = f.duplicate_of_name
+        ? `${f.duplicate_of_label ? f.duplicate_of_label + "/" : ""}${f.duplicate_of_name}`
+        : "an earlier scanned file";
 
-      const descDisplay = f.description
+      const stemVal = f.suggested_stem || "";
+      const extVal = f.ext || "";
+      const isEligible = Boolean(f.new_file_name && f.new_file_name !== f.file_name);
+
+      const badgeHtml = isError
+        ? `<span class="tag-error-badge" title="${escapeHtml(errMsg)}">⚠ Error</span>`
+        : isDuplicate && !f.new_file_name
+        ? `<span class="tag-duplicate-badge" title="Duplicate of ${escapeHtml(dupTarget)}">Duplicate</span>`
+        : "";
+
+      const newNameDisplay = `
+        <div class="new-name-cell-wrap">
+          <div class="new-name-editor ${f.is_custom_name ? "is-custom" : ""}">
+            <input
+              type="text"
+              class="new-name-input"
+              data-asset-id="${f.id}"
+              data-ext="${escapeHtml(extVal)}"
+              data-orig-stem="${escapeHtml(stemVal)}"
+              value="${escapeHtml(stemVal)}"
+              placeholder="Enter new name..."
+            />
+            <span class="new-name-ext">${escapeHtml(extVal)}</span>
+          </div>
+          ${badgeHtml}
+        </div>
+      `;
+
+      const descDisplay = isError
+        ? `<span class="tag-error-badge" title="${escapeHtml(errMsg)}">${escapeHtml(errMsg)}</span>`
+        : f.description
         ? `<span class="description-text">${escapeHtml(f.description)}</span>`
+        : isDuplicate
+        ? `<span class="tag-duplicate-badge" title="Duplicate of ${escapeHtml(dupTarget)}">Duplicate of ${escapeHtml(dupTarget)}</span>`
         : `<span class="col-blank-hint">-</span>`;
 
       tr.innerHTML = `
+        <td class="col-select">
+          <input
+            type="checkbox"
+            class="ws-file-check"
+            data-asset-id="${f.id}"
+            ${isEligible ? "checked" : "disabled"}
+          />
+        </td>
         <td class="col-file-name" title="${escapeHtml(f.rel_path)}">
           <div class="file-name-cell">
             <span class="file-type-icon">${f.media_type === "video" ? "🎬" : "📷"}</span>
@@ -1515,15 +1644,709 @@
         </td>
         <td class="col-new-name" id="ws-new-name-${f.id}">${newNameDisplay}</td>
         <td class="col-description" id="ws-desc-${f.id}">${descDisplay}</td>
+        <td class="col-actions">
+          <button class="btn-row-retag" data-asset-id="${f.id}" title="Re-tag this file with LFM3 Omni">↻</button>
+        </td>
       `;
+
+      const checkEl = tr.querySelector(".ws-file-check");
+      if (checkEl) {
+        checkEl.addEventListener("change", () => {
+          syncSelectAllCheckbox();
+          updateBatchRenameButton();
+        });
+      }
+
+      const nameInput = tr.querySelector(".new-name-input");
+      if (nameInput) {
+        nameInput.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            nameInput.blur();
+          }
+        });
+        nameInput.addEventListener("blur", () => {
+          saveInlineFilename(f, nameInput, tr);
+        });
+      }
+
+      const retagBtn = tr.querySelector(".btn-row-retag");
+      if (retagBtn) {
+        retagBtn.addEventListener("click", () => retagSingleAsset(f.id, retagBtn));
+      }
       el.workspaceFilesTableBody.appendChild(tr);
     });
+
+    syncSelectAllCheckbox();
+    updateBatchRenameButton();
+  }
+
+  async function saveInlineFilename(fileObj, inputEl, rowEl) {
+    const newVal = inputEl.value.trim();
+    const origStem = inputEl.dataset.origStem || "";
+    if (newVal === origStem) return;
+
+    try {
+      const res = await fetch(`/api/assets/${fileObj.id}/filename`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ new_stem: newVal }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Failed to save filename");
+
+      inputEl.value = data.effective_stem || "";
+      inputEl.dataset.origStem = data.effective_stem || "";
+      fileObj.suggested_stem = data.effective_stem || "";
+      fileObj.new_file_name = data.new_file_name || "";
+      fileObj.is_custom_name = Boolean(data.is_custom);
+
+      const editorWrap = inputEl.closest(".new-name-editor");
+      if (editorWrap) {
+        editorWrap.classList.toggle("is-custom", Boolean(data.is_custom));
+      }
+
+      inputEl.classList.add("saved-flash");
+      setTimeout(() => inputEl.classList.remove("saved-flash"), 900);
+
+      const checkEl = rowEl.querySelector(".ws-file-check");
+      if (checkEl) {
+        const eligible = Boolean(fileObj.new_file_name && fileObj.new_file_name !== fileObj.file_name);
+        checkEl.disabled = !eligible;
+        checkEl.checked = eligible;
+      }
+
+      // If grouped, refresh table so RAW+JPG siblings stay synced
+      if (fileObj.group_id) {
+        await loadWorkspaceFiles();
+      } else {
+        syncSelectAllCheckbox();
+        updateBatchRenameButton();
+      }
+    } catch (e) {
+      showToast(e.message || "Invalid filename", "error");
+      inputEl.value = origStem;
+    }
+  }
+
+  function getSelectedRenameAssetIds() {
+    if (!el.workspaceFilesTableBody) return [];
+    const checks = el.workspaceFilesTableBody.querySelectorAll(".ws-file-check:checked:not(:disabled)");
+    return Array.from(checks).map((c) => parseInt(c.dataset.assetId, 10)).filter((n) => !Number.isNaN(n));
+  }
+
+  function syncSelectAllCheckbox() {
+    if (!el.selectAllFilesCheck || !el.workspaceFilesTableBody) return;
+    const enabled = el.workspaceFilesTableBody.querySelectorAll(".ws-file-check:not(:disabled)");
+    const checked = el.workspaceFilesTableBody.querySelectorAll(".ws-file-check:checked:not(:disabled)");
+    if (enabled.length === 0) {
+      el.selectAllFilesCheck.checked = false;
+      el.selectAllFilesCheck.disabled = true;
+    } else {
+      el.selectAllFilesCheck.disabled = false;
+      el.selectAllFilesCheck.checked = checked.length === enabled.length;
+    }
+  }
+
+  function updateBatchRenameButton() {
+    if (!el.batchRenameBtn) return;
+    const ids = getSelectedRenameAssetIds();
+    el.batchRenameBtn.disabled = ids.length === 0 || !state.activeDriveId;
+    el.batchRenameBtn.textContent = ids.length > 0 ? `Batch Rename (${ids.length})` : "Batch Rename";
+  }
+
+  if (el.selectAllFilesCheck) {
+    el.selectAllFilesCheck.addEventListener("change", () => {
+      if (!el.workspaceFilesTableBody) return;
+      const checked = el.selectAllFilesCheck.checked;
+      el.workspaceFilesTableBody.querySelectorAll(".ws-file-check:not(:disabled)").forEach((c) => {
+        c.checked = checked;
+      });
+      updateBatchRenameButton();
+    });
+  }
+
+  function closeBatchRenameModal() {
+    if (el.batchRenameModal) el.batchRenameModal.classList.add("hidden");
+  }
+
+  if (el.closeBatchRenameModalBtn) el.closeBatchRenameModalBtn.addEventListener("click", closeBatchRenameModal);
+  if (el.cancelBatchRenameBtn) el.cancelBatchRenameBtn.addEventListener("click", closeBatchRenameModal);
+  if (el.batchRenameModal) {
+    el.batchRenameModal.addEventListener("click", (e) => {
+      if (e.target === el.batchRenameModal) closeBatchRenameModal();
+    });
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && el.batchRenameModal && !el.batchRenameModal.classList.contains("hidden")) {
+      closeBatchRenameModal();
+    }
+  });
+
+  if (el.batchRenameBtn) {
+    el.batchRenameBtn.addEventListener("click", async () => {
+      const ids = getSelectedRenameAssetIds();
+      if (!state.activeDriveId || ids.length === 0) return;
+
+      el.batchRenameBtn.disabled = true;
+      try {
+        const res = await fetch("/api/workspace/batch-rename/preview", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ drive_id: state.activeDriveId, asset_ids: ids }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Preview failed");
+
+        if (!data.operations || data.operations.length === 0) {
+          showToast("No files need renaming (all selected files already match target names).", "info");
+          return;
+        }
+
+        if (el.batchRenameSummary) {
+          const colText = data.collisions_resolved
+            ? ` • ${data.collisions_resolved} collision${data.collisions_resolved === 1 ? "" : "s"} auto-numbered`
+            : "";
+          el.batchRenameSummary.textContent = `${data.total_assets} file${data.total_assets === 1 ? "" : "s"} across ${data.total_groups} group${data.total_groups === 1 ? "" : "s"}${colText}`;
+        }
+
+        if (el.batchRenameDiffBody) {
+          el.batchRenameDiffBody.innerHTML = data.operations
+            .map((op) => {
+              const colBadge = op.collision_resolved ? `<span class="collision-pill">auto-numbered</span>` : "";
+              return `
+                <tr>
+                  <td class="text-muted">${escapeHtml(op.old_name)}</td>
+                  <td class="diff-arrow">→</td>
+                  <td><span class="new-filename-badge">${escapeHtml(op.new_name)}</span> ${colBadge}</td>
+                </tr>
+              `;
+            })
+            .join("");
+        }
+
+        if (el.confirmBatchRenameBtn) {
+          el.confirmBatchRenameBtn.dataset.assetIds = JSON.stringify(ids);
+        }
+        if (el.batchRenameModal) el.batchRenameModal.classList.remove("hidden");
+      } catch (e) {
+        showToast(e.message || "Batch rename preview failed", "error");
+      } finally {
+        updateBatchRenameButton();
+      }
+    });
+  }
+
+  if (el.confirmBatchRenameBtn) {
+    el.confirmBatchRenameBtn.addEventListener("click", async () => {
+      if (!state.activeDriveId) return;
+      let ids = [];
+      try {
+        ids = JSON.parse(el.confirmBatchRenameBtn.dataset.assetIds || "[]");
+      } catch (_) {
+        ids = getSelectedRenameAssetIds();
+      }
+
+      el.confirmBatchRenameBtn.disabled = true;
+      el.confirmBatchRenameBtn.textContent = "Renaming...";
+      try {
+        const res = await fetch("/api/workspace/batch-rename/execute", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ drive_id: state.activeDriveId, asset_ids: ids }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Batch rename failed");
+
+        closeBatchRenameModal();
+        if (data.success_count > 0) {
+          state.lastRenameRunId = data.run_id;
+          if (el.undoRenameBtn) el.undoRenameBtn.classList.remove("hidden");
+        }
+        showToast(
+          `Renamed ${data.success_count} file${data.success_count === 1 ? "" : "s"}${data.failed_count ? ` (${data.failed_count} failed)` : ""}.`,
+          data.failed_count ? "info" : "success"
+        );
+        await loadWorkspaceFiles();
+        fetchHealthAndKPIs();
+      } catch (e) {
+        showToast(e.message || "Batch rename failed", "error");
+      } finally {
+        el.confirmBatchRenameBtn.disabled = false;
+        el.confirmBatchRenameBtn.textContent = "Confirm & Rename";
+      }
+    });
+  }
+
+  if (el.undoRenameBtn) {
+    el.undoRenameBtn.addEventListener("click", async () => {
+      if (!state.lastRenameRunId) return;
+      if (!confirm("Undo the last batch rename and restore original filenames?")) return;
+
+      el.undoRenameBtn.disabled = true;
+      try {
+        const res = await fetch("/api/organize/rollback", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ run_id: state.lastRenameRunId }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Undo failed");
+
+        showToast(`Restored ${data.restored_count} original filename${data.restored_count === 1 ? "" : "s"}.`, "success");
+        state.lastRenameRunId = null;
+        el.undoRenameBtn.classList.add("hidden");
+        await loadWorkspaceFiles();
+        fetchHealthAndKPIs();
+      } catch (e) {
+        showToast(e.message || "Undo failed", "error");
+      } finally {
+        el.undoRenameBtn.disabled = false;
+      }
+    });
+  }
+
+  async function retagSingleAsset(assetId, btnEl) {
+    if (!state.engineStatus.reachable) {
+      showToast("LFM3 Omni Engine is stopped. Start it before re-tagging.", "error");
+      return;
+    }
+    const origText = btnEl.textContent;
+    btnEl.disabled = true;
+    btnEl.textContent = "…";
+    try {
+      const res = await fetch(`/api/assets/${assetId}/retag`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ include_audio: el.includeAudioCheck ? el.includeAudioCheck.checked : true }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Re-tag failed");
+      showToast(`Re-tagged: ${data.new_file_name || data.species_common || "done"}`, "success");
+      await loadWorkspaceFiles();
+      fetchHealthAndKPIs();
+    } catch (e) {
+      showToast(e.message || "Re-tag failed", "error");
+    } finally {
+      btnEl.disabled = false;
+      btnEl.textContent = origText;
+    }
   }
 
   if (el.refreshScannedFilesBtn) {
     el.refreshScannedFilesBtn.addEventListener("click", () => {
       loadWorkspaceFiles();
     });
+  }
+
+  // ==================== PHASE 3: BULK NAMING TOOLS & ORGANIZE TAB ====================
+  if (el.toggleNamingToolsBtn && el.namingToolsBar) {
+    el.toggleNamingToolsBtn.addEventListener("click", () => {
+      el.namingToolsBar.classList.toggle("hidden");
+    });
+  }
+
+  document.querySelectorAll(".naming-preset-pill").forEach((pill) => {
+    pill.addEventListener("click", () => {
+      if (el.bulkTemplateInput) el.bulkTemplateInput.value = pill.dataset.template || "";
+    });
+  });
+
+  async function runBulkName(payload, emptyMsg) {
+    const ids = getSelectedRenameAssetIds();
+    if (!state.activeDriveId || ids.length === 0) {
+      showToast(emptyMsg || "Select at least one file first.", "info");
+      return;
+    }
+    try {
+      const res = await fetch("/api/workspace/bulk-name", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ drive_id: state.activeDriveId, asset_ids: ids, ...payload }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Bulk rename update failed");
+      showToast(`Updated ${data.updated_count} group${data.updated_count === 1 ? "" : "s"}${data.skipped_count ? ` (${data.skipped_count} skipped)` : ""}.`, "success");
+      await loadWorkspaceFiles();
+    } catch (e) {
+      showToast(e.message || "Bulk naming failed", "error");
+    }
+  }
+
+  if (el.applyBulkTemplateBtn) {
+    el.applyBulkTemplateBtn.addEventListener("click", () => {
+      const tpl = el.bulkTemplateInput ? el.bulkTemplateInput.value.trim() : "";
+      if (!tpl) {
+        showToast("Enter or pick a template first.", "info");
+        return;
+      }
+      runBulkName({ mode: "template", template: tpl });
+    });
+  }
+
+  if (el.applyBulkFindReplaceBtn) {
+    el.applyBulkFindReplaceBtn.addEventListener("click", () => {
+      const findText = el.bulkFindInput ? el.bulkFindInput.value : "";
+      const replaceText = el.bulkReplaceInput ? el.bulkReplaceInput.value : "";
+      if (!findText) {
+        showToast("Enter text to find.", "info");
+        return;
+      }
+      runBulkName({ mode: "find_replace", find_text: findText, replace_text: replaceText });
+    });
+  }
+
+  if (el.applyBulkAffixBtn) {
+    el.applyBulkAffixBtn.addEventListener("click", () => {
+      const prefix = el.bulkPrefixInput ? el.bulkPrefixInput.value : "";
+      const suffix = el.bulkSuffixInput ? el.bulkSuffixInput.value : "";
+      if (!prefix && !suffix) {
+        showToast("Enter a prefix or suffix.", "info");
+        return;
+      }
+      runBulkName({ mode: "affix", prefix, suffix });
+    });
+  }
+
+  if (el.resetBulkNamesBtn) {
+    el.resetBulkNamesBtn.addEventListener("click", () => {
+      runBulkName({ mode: "reset" });
+    });
+  }
+
+  // Organize Tab
+  async function loadOrganizeDrives() {
+    if (!el.orgDriveSelect) return;
+    try {
+      const res = await fetch("/api/drives");
+      if (!res.ok) return;
+      const data = await res.json();
+      const prev = el.orgDriveSelect.value;
+      el.orgDriveSelect.innerHTML = '<option value="">Select a scanned drive...</option>';
+      (data.drives || []).forEach((d) => {
+        const opt = document.createElement("option");
+        opt.value = d.id;
+        opt.textContent = `${d.label} (${d.total_assets} files) — ${d.mount_point_last || ""}`;
+        el.orgDriveSelect.appendChild(opt);
+      });
+      if (prev) el.orgDriveSelect.value = prev;
+      else if (state.activeDriveId) el.orgDriveSelect.value = String(state.activeDriveId);
+    } catch (e) {
+      console.warn("Could not load drives for organize tab:", e);
+    }
+  }
+
+  if (el.orgBrowseTargetBtn) {
+    el.orgBrowseTargetBtn.addEventListener("click", () => {
+      state.folderBrowser.target = "organize";
+      openFolderBrowserModal(el.orgTargetRootInput ? el.orgTargetRootInput.value.trim() : "");
+    });
+  }
+
+  document.querySelectorAll(".org-pattern-pill").forEach((pill) => {
+    pill.addEventListener("click", () => {
+      if (el.orgPatternInput) el.orgPatternInput.value = pill.dataset.pattern || "";
+    });
+  });
+
+  function getOrganizeRequestPayload() {
+    const driveId = el.orgDriveSelect ? parseInt(el.orgDriveSelect.value, 10) : NaN;
+    const targetRoot = el.orgTargetRootInput ? el.orgTargetRootInput.value.trim() : "";
+    const minScoreRaw = el.orgMinScoreSelect ? el.orgMinScoreSelect.value : "";
+    return {
+      drive_id: Number.isNaN(driveId) ? null : driveId,
+      target_root: targetRoot,
+      mode: el.orgModeSelect ? el.orgModeSelect.value : "copy",
+      pattern: el.orgPatternInput ? el.orgPatternInput.value.trim() || null : null,
+      only_tagged: el.orgOnlyTaggedCheck ? el.orgOnlyTaggedCheck.checked : true,
+      min_score: minScoreRaw ? parseFloat(minScoreRaw) : null,
+      category_filter: el.orgCategorySelect && el.orgCategorySelect.value ? el.orgCategorySelect.value : null,
+    };
+  }
+
+  if (el.orgPreviewBtn) {
+    el.orgPreviewBtn.addEventListener("click", async () => {
+      const payload = getOrganizeRequestPayload();
+      if (!payload.drive_id) {
+        showToast("Select a source drive first.", "info");
+        return;
+      }
+      if (!payload.target_root) {
+        showToast("Enter or browse a target root folder.", "info");
+        return;
+      }
+      el.orgPreviewBtn.disabled = true;
+      el.orgPreviewBtn.textContent = "Planning...";
+      try {
+        const res = await fetch("/api/organize/preview", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Preview failed");
+
+        if (el.orgPreviewBox) el.orgPreviewBox.classList.remove("hidden");
+        if (el.orgPreviewKpis) {
+          el.orgPreviewKpis.innerHTML = `
+            <span class="meta-pill">Assets: <strong>${data.total_assets}</strong></span>
+            <span class="meta-pill">Groups: <strong>${data.total_groups}</strong></span>
+            <span class="meta-pill">Collisions Resolved: <strong>${data.collisions_resolved}</strong></span>
+            <span class="meta-pill">Skipped: <strong>${data.skipped_count}</strong></span>
+          `;
+        }
+        if (el.orgPreviewTableBody) {
+          const ops = data.sample_operations || [];
+          if (ops.length === 0) {
+            el.orgPreviewTableBody.innerHTML = '<tr><td colspan="3" class="text-muted">No matching assets to organize.</td></tr>';
+          } else {
+            el.orgPreviewTableBody.innerHTML = ops
+              .map((op) => {
+                const colBadge = op.collision_resolved ? '<span class="collision-pill">_01</span>' : "";
+                return `
+                  <tr>
+                    <td class="text-muted text-xs">${escapeHtml(op.old_path)}</td>
+                    <td class="diff-arrow">→</td>
+                    <td class="text-xs"><span class="new-filename-badge">${escapeHtml(op.new_path)}</span> ${colBadge}</td>
+                  </tr>
+                `;
+              })
+              .join("");
+          }
+        }
+        if (el.orgExecuteBtn) el.orgExecuteBtn.disabled = data.total_assets === 0;
+      } catch (e) {
+        showToast(e.message || "Organization preview failed", "error");
+      } finally {
+        el.orgPreviewBtn.disabled = false;
+        el.orgPreviewBtn.textContent = "Preview Plan (Dry Run)";
+      }
+    });
+  }
+
+  if (el.orgExecuteBtn) {
+    el.orgExecuteBtn.addEventListener("click", async () => {
+      const payload = getOrganizeRequestPayload();
+      if (!payload.drive_id || !payload.target_root) return;
+      if (!confirm(`Execute ${payload.mode.toUpperCase()} organization to:\n${payload.target_root}?`)) return;
+
+      el.orgExecuteBtn.disabled = true;
+      el.orgExecuteBtn.textContent = "Executing...";
+      try {
+        const res = await fetch("/api/organize/execute", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Execution failed");
+
+        showToast(
+          `Organization complete: ${data.success_count} succeeded${data.failed_count ? `, ${data.failed_count} failed` : ""}.`,
+          data.failed_count ? "info" : "success"
+        );
+        await loadOrganizeHistory();
+        fetchHealthAndKPIs();
+      } catch (e) {
+        showToast(e.message || "Execution failed", "error");
+      } finally {
+        el.orgExecuteBtn.textContent = "Execute Plan";
+      }
+    });
+  }
+
+  async function loadOrganizeHistory() {
+    if (!el.orgHistoryTableBody) return;
+    try {
+      const res = await fetch("/api/organize/history");
+      if (!res.ok) return;
+      const data = await res.json();
+      const runs = data.runs || [];
+      if (runs.length === 0) {
+        el.orgHistoryTableBody.innerHTML = '<tr><td colspan="6" class="text-muted">No rename or relocation runs recorded yet.</td></tr>';
+        return;
+      }
+      el.orgHistoryTableBody.innerHTML = "";
+      runs.forEach((r) => {
+        const tr = document.createElement("tr");
+        const canRollback = (r.success_count || 0) > 0;
+        tr.innerHTML = `
+          <td class="text-xs"><code>${escapeHtml(r.run_id)}</code></td>
+          <td><span class="meta-pill">${escapeHtml(r.mode || "move")}</span></td>
+          <td class="text-xs text-muted">${escapeHtml((r.completed_at || r.started_at || "").slice(0, 19).replace("T", " "))}</td>
+          <td class="text-xs">${r.success_count || 0} / ${r.total_operations || 0}</td>
+          <td class="text-xs">${r.rolled_back_count || 0}</td>
+          <td>
+            ${canRollback ? `<button class="btn btn-xs btn-outline org-rollback-btn" data-run-id="${escapeHtml(r.run_id)}">↩ Rollback</button>` : '<span class="text-muted text-xs">Rolled back</span>'}
+          </td>
+        `;
+        const rbBtn = tr.querySelector(".org-rollback-btn");
+        if (rbBtn) {
+          rbBtn.addEventListener("click", async () => {
+            if (!confirm(`Rollback run ${r.run_id}?`)) return;
+            rbBtn.disabled = true;
+            try {
+              const rbRes = await fetch("/api/organize/rollback", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ run_id: r.run_id }),
+              });
+              const rbData = await rbRes.json();
+              if (!rbRes.ok) throw new Error(rbData.detail || "Rollback failed");
+              showToast(`Rolled back ${rbData.restored_count} file${rbData.restored_count === 1 ? "" : "s"}.`, "success");
+              await loadOrganizeHistory();
+              loadWorkspaceFiles();
+              fetchHealthAndKPIs();
+            } catch (err) {
+              showToast(err.message || "Rollback failed", "error");
+              rbBtn.disabled = false;
+            }
+          });
+        }
+        el.orgHistoryTableBody.appendChild(tr);
+      });
+    } catch (e) {
+      console.warn("Could not load organize history:", e);
+    }
+  }
+
+  if (el.refreshOrgHistoryBtn) {
+    el.refreshOrgHistoryBtn.addEventListener("click", loadOrganizeHistory);
+  }
+
+  // ==================== PHASE 4: EXPORTS & SAFE QUARANTINE ====================
+  if (el.exportHighlightsCsvBtn) {
+    el.exportHighlightsCsvBtn.addEventListener("click", () => {
+      const params = new URLSearchParams();
+      if (state.explore.driveLabel) params.append("drive_label", state.explore.driveLabel);
+      window.location.href = `/api/export/highlights.csv?${params.toString()}`;
+    });
+  }
+
+  if (el.writeXmpSidecarsBtn) {
+    el.writeXmpSidecarsBtn.addEventListener("click", async () => {
+      let targetDriveId = state.activeDriveId;
+      if (!targetDriveId && el.orgDriveSelect && el.orgDriveSelect.value) {
+        targetDriveId = parseInt(el.orgDriveSelect.value, 10);
+      }
+      if (!targetDriveId) {
+        try {
+          const dr = await fetch("/api/drives").then((r) => r.json());
+          const drives = dr.drives || [];
+          const matched = state.explore.driveLabel
+            ? drives.find((d) => d.label === state.explore.driveLabel)
+            : drives[0];
+          if (matched) targetDriveId = matched.id;
+        } catch (_) {}
+      }
+      if (!targetDriveId) {
+        showToast("Select or scan a drive first before writing XMP sidecars.", "info");
+        return;
+      }
+      if (!confirm("Write non-destructive .xmp sidecar files next to tagged photos/RAWs on this drive?")) return;
+
+      el.writeXmpSidecarsBtn.disabled = true;
+      try {
+        const res = await fetch("/api/export/xmp", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ drive_id: targetDriveId, only_tagged: true }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "XMP export failed");
+        showToast(`Wrote ${data.written} XMP sidecar${data.written === 1 ? "" : "s"}${data.skipped ? ` (${data.skipped} skipped)` : ""}.`, "success");
+      } catch (e) {
+        showToast(e.message || "XMP export failed", "error");
+      } finally {
+        el.writeXmpSidecarsBtn.disabled = false;
+      }
+    });
+  }
+
+  function formatBytesShort(bytes) {
+    const b = Number(bytes || 0);
+    if (b >= 1024 * 1024 * 1024) return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    if (b >= 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+    if (b >= 1024) return `${(b / 1024).toFixed(1)} KB`;
+    return `${b} B`;
+  }
+
+  async function loadCleanupCandidates() {
+    const driveId = el.orgDriveSelect ? parseInt(el.orgDriveSelect.value, 10) : NaN;
+    if (Number.isNaN(driveId)) {
+      if (el.cleanupDuplicatesSummary) el.cleanupDuplicatesSummary.textContent = "Select a drive above to inspect duplicates.";
+      if (el.cleanupNonHeroesSummary) el.cleanupNonHeroesSummary.textContent = "Select a drive above to inspect burst non-heroes.";
+      if (el.cleanupDuplicatesBtn) el.cleanupDuplicatesBtn.disabled = true;
+      if (el.cleanupNonHeroesBtn) el.cleanupNonHeroesBtn.disabled = true;
+      return;
+    }
+    try {
+      const res = await fetch(`/api/cleanup/candidates?drive_id=${driveId}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      const dups = data.duplicates || [];
+      const nh = data.burst_non_heroes || [];
+
+      if (el.cleanupDuplicatesSummary) {
+        el.cleanupDuplicatesSummary.textContent = `${dups.length} exact duplicate${dups.length === 1 ? "" : "s"} (${formatBytesShort(data.duplicate_bytes)} reclaimable)`;
+      }
+      if (el.cleanupNonHeroesSummary) {
+        el.cleanupNonHeroesSummary.textContent = `${nh.length} burst non-hero${nh.length === 1 ? "" : "es"} (${formatBytesShort(data.non_hero_bytes)} reclaimable)`;
+      }
+      if (el.cleanupDuplicatesBtn) el.cleanupDuplicatesBtn.disabled = dups.length === 0;
+      if (el.cleanupNonHeroesBtn) el.cleanupNonHeroesBtn.disabled = nh.length === 0;
+    } catch (e) {
+      console.warn("Could not load cleanup candidates:", e);
+    }
+  }
+
+  async function runQuarantine(targetType) {
+    const driveId = el.orgDriveSelect ? parseInt(el.orgDriveSelect.value, 10) : NaN;
+    if (Number.isNaN(driveId)) return;
+    try {
+      const prevRes = await fetch("/api/cleanup/quarantine", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ drive_id: driveId, target_type: targetType, dry_run: true }),
+      });
+      const prev = await prevRes.json();
+      if (!prevRes.ok) throw new Error(prev.detail || "Quarantine preview failed");
+      if (!prev.total_assets) {
+        showToast("No eligible files to quarantine.", "info");
+        return;
+      }
+      if (!confirm(`Move ${prev.total_assets} file${prev.total_assets === 1 ? "" : "s"} into _Foldy_Quarantine/${targetType}/?\n\nYou can undo this anytime from Rename & Relocation History.`)) {
+        return;
+      }
+      const execRes = await fetch("/api/cleanup/quarantine", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ drive_id: driveId, target_type: targetType, dry_run: false }),
+      });
+      const execData = await execRes.json();
+      if (!execRes.ok) throw new Error(execData.detail || "Quarantine failed");
+
+      showToast(`Quarantined ${execData.success_count} file${execData.success_count === 1 ? "" : "s"} to _Foldy_Quarantine/.`, "success");
+      await loadCleanupCandidates();
+      await loadOrganizeHistory();
+      loadWorkspaceFiles();
+      fetchHealthAndKPIs();
+    } catch (e) {
+      showToast(e.message || "Quarantine failed", "error");
+    }
+  }
+
+  if (el.orgDriveSelect) {
+    el.orgDriveSelect.addEventListener("change", loadCleanupCandidates);
+  }
+  if (el.refreshCleanupBtn) {
+    el.refreshCleanupBtn.addEventListener("click", loadCleanupCandidates);
+  }
+  if (el.cleanupDuplicatesBtn) {
+    el.cleanupDuplicatesBtn.addEventListener("click", () => runQuarantine("duplicates"));
+  }
+  if (el.cleanupNonHeroesBtn) {
+    el.cleanupNonHeroesBtn.addEventListener("click", () => runQuarantine("burst_non_heroes"));
   }
 
   // ==================== INITIALIZATION ====================

@@ -58,17 +58,36 @@ omni:
   mmproj_file: ""      # Empty for auto-discovery
   server_bin: "C:\\tools\\llama.cpp\\llama-server.exe"
   gpu_layers: 99
-  context_size: 4096
+  context_size: 8192
   server_url: "http://127.0.0.1:4212/v1"
   timeout_sec: 180
   max_image_edge_px: 768
+  video_max_image_edge_px: 512
   jpeg_quality: 85
-  video_max_frames_short: 4
-  video_max_frames_long: 6
+  video_max_frames_short: 3
+  video_max_frames_long: 4
   video_chunk_max_sec: 60
   audio_sample_rate: 16000
-  audio_max_sec: 30
+  audio_max_sec: 15
   audio_silence_dbfs_threshold: -45.0
   max_retries: 2
   batch_commit_size: 1
   enabled: true
+  species_glossary:
+    - "Snow Leopard"
+    - "Red Panda"
+    - "Himalayan Monal"
+    - "Bengal Tiger"
+    - "One-horned Rhinoceros"
+    - "Sarus Crane"
+    - "Himalayan Griffon"
+    - "Satyr Tragopan"
+    - "Gharial"
+    - "Asian Elephant"
+  location_hints:
+    - "Bardiya National Park"
+    - "Chitwan National Park"
+    - "Sagarmatha National Park"
+    - "Annapurna Conservation Area"
+    - "Langtang National Park"
+    - "Koshi Tappu"

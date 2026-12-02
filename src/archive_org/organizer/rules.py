@@ -82,6 +82,7 @@ def build_destination_path(
 
     yyyy_mm = f"{yyyy}-{mm}" if yyyy != "Unknown_Year" else "Unknown_Date"
     yyyy_mm_dd = f"{yyyy}-{mm}-{dd}" if yyyy != "Unknown_Year" else "Unknown_Date"
+    yyyymmdd = f"{yyyy}{mm}{dd}" if yyyy != "Unknown_Year" else "UnknownDate"
 
     score = metadata.get("aesthetic_score") or 0
     rating = f"{int(round(score))}star" if score >= 1 else "unrated"
@@ -91,6 +92,7 @@ def build_destination_path(
         ext_clean = f".{ext_clean}"
 
     stem_clean = sanitize_path_segment(file_stem, fallback="media")
+    suggested_clean = sanitize_path_segment(metadata.get("suggested_filename"), fallback="") or stem_clean
 
     mapping = {
         "{category}": category,
@@ -100,8 +102,11 @@ def build_destination_path(
         "{MM}": mm,
         "{YYYY-MM}": yyyy_mm,
         "{YYYY-MM-DD}": yyyy_mm_dd,
+        "{YYYYMMDD}": yyyymmdd,
         "{rating}": rating,
         "{stem}": stem_clean,
+        "{suggested_filename}": suggested_clean,
+        "{new_stem}": suggested_clean,
         "{ext}": ext_clean,
     }
 

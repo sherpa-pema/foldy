@@ -65,6 +65,8 @@ class DatabaseManager:
             asset_cols = {row["name"] for row in cur.fetchall()}
             if "file_created_at_utc" not in asset_cols:
                 conn.execute("ALTER TABLE assets ADD COLUMN file_created_at_utc TEXT;")
+            if "custom_filename_stem" not in asset_cols:
+                conn.execute("ALTER TABLE assets ADD COLUMN custom_filename_stem TEXT;")
 
             cur.execute("PRAGMA table_info(omni_tags);")
             tag_cols = {row["name"] for row in cur.fetchall()}

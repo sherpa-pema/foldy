@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -12,6 +13,9 @@ from pydantic import ValidationError
 from archive_org.config import OmniConfig
 from archive_org.vision.prep import PreparedFrame
 from archive_org.vision.schemas import OmniAssetTag, get_omni_tag_json_schema
+
+
+logger = logging.getLogger(__name__)
 
 
 def clean_json_response(raw_text: str) -> str:
@@ -103,17 +107,58 @@ class OmniClient:
             resp = self.client.post(endpoint, json=payload)
             resp.raise_for_status()
         except httpx.HTTPStatusError as err:
-            # Check if server rejected audio specifically
-            err_text = err.response.text.lower()
-            if audio_included and ("audio" in err_text or err.response.status_code in (400, 500)):
+            status_code = err.response.status_code
+            snippet = (err.response.text or "").strip()[:300]
+            err_text = snippet.lower()
+
+            # 1) Strip audio if server rejected audio or returned 400/500 with audio included
+            if audio_included and ("audio" in err_text or status_code in (400, 500)):
+                logger.warning(
+                    "llama-server rejected multimodal audio request (HTTP %s: %s); retrying vision-only.",
+                    status_code,
+                    snippet,
+                )
                 self.audio_disabled_fallback = True
-                # Retry vision-only
                 content_vision_only = [item for item in content if item.get("type") != "input_audio"]
                 payload["messages"][1]["content"] = content_vision_only
-                resp = self.client.post(endpoint, json=payload)
-                resp.raise_for_status()
-            else:
-                raise
+                try:
+                    resp = self.client.post(endpoint, json=payload)
+                    resp.raise_for_status()
+                except httpx.HTTPStatusError as err2:
+                    err = err2
+                    status_code = err2.response.status_code
+                    snippet = (err2.response.text or "").strip()[:300]
+                    resp = None
+
+            # 2) If still failing with 400/500 on multi-frame request, retry once with middle frame only
+            if resp is None and status_code in (400, 500) and len(frames) > 1:
+                mid_frame = frames[len(frames) // 2]
+                logger.warning(
+                    "llama-server rejected %d-frame request (HTTP %s: %s); retrying with middle frame only.",
+                    len(frames),
+                    status_code,
+                    snippet,
+                )
+                content_single_frame = [
+                    {"type": "text", "text": user_prompt},
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:image/jpeg;base64,{mid_frame.b64_data}"},
+                    },
+                ]
+                payload["messages"][1]["content"] = content_single_frame
+                try:
+                    resp = self.client.post(endpoint, json=payload)
+                    resp.raise_for_status()
+                except httpx.HTTPStatusError as err3:
+                    s3 = err3.response.status_code
+                    snip3 = (err3.response.text or "").strip()[:300]
+                    raise RuntimeError(
+                        f"llama-server HTTP {s3} after middle-frame fallback: {snip3}"
+                    ) from err3
+
+            if resp is None:
+                raise RuntimeError(f"llama-server HTTP {status_code}: {snippet}") from err
         except Exception:
             raise
 

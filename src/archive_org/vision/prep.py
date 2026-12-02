@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import io
+import logging
 import math
 import os
 import shutil
@@ -96,6 +97,32 @@ def normalize_image_to_jpeg_b64(
     return jpeg_bytes, b64_str
 
 
+logger = logging.getLogger(__name__)
+
+
+def find_ffmpeg_executable() -> Optional[str]:
+    """Locate ffmpeg executable on PATH or common Windows install paths."""
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+
+    candidates = [
+        Path(os.path.expanduser(r"~\AppData\Local\Programs\ffmpeg\bin\ffmpeg.exe")),
+        Path(os.path.expanduser(r"~\scoop\shims\ffmpeg.exe")),
+        Path(r"C:\ffmpeg\bin\ffmpeg.exe"),
+        Path(r"C:\Program Files\ffmpeg\bin\ffmpeg.exe"),
+        Path(r"C:\tools\ffmpeg\bin\ffmpeg.exe"),
+    ]
+    for c in candidates:
+        if c.is_file():
+            found_str = str(c)
+            parent_dir = str(c.parent)
+            if parent_dir not in os.environ.get("PATH", ""):
+                os.environ["PATH"] = parent_dir + os.pathsep + os.environ.get("PATH", "")
+            return found_str
+    return None
+
+
 class MediaPreprocessor:
     """Read-only media extractor preparing normalized vision frames and audio waveforms for LFM3 Omni."""
 
@@ -103,7 +130,7 @@ class MediaPreprocessor:
         self.config = config
         self.tmp_root = Path(tmp_root or "data/tmp_media")
         self.tmp_root.mkdir(parents=True, exist_ok=True)
-        self.ffmpeg_cmd = shutil.which("ffmpeg") or "ffmpeg"
+        self.ffmpeg_cmd = find_ffmpeg_executable() or "ffmpeg"
 
     @contextmanager
     def create_temp_dir(self) -> Generator[Path, None, None]:
@@ -205,6 +232,11 @@ class MediaPreprocessor:
                     ts_list = [round(w_start + step * (i + 1), 2) for i in range(target_frames)]
 
                 # Extract frames via ffmpeg
+                video_edge = int(getattr(self.config, "video_max_image_edge_px", 512))
+                scale_filter = (
+                    f"scale=w='min({video_edge},iw)':h='min({video_edge},ih)':"
+                    "force_original_aspect_ratio=decrease"
+                )
                 extracted_frames: List[PreparedFrame] = []
                 for ts in ts_list:
                     out_jpg = tmp_dir / f"f_{ts:.2f}.jpg"
@@ -215,7 +247,7 @@ class MediaPreprocessor:
                         "-ss", f"{ts:.3f}",
                         "-i", str(file_path),
                         "-frames:v", "1",
-                        "-vf", f"scale='min({self.config.max_image_edge_px},iw)':-2",
+                        "-vf", scale_filter,
                         "-q:v", "3",
                         str(out_jpg),
                     ]
@@ -225,7 +257,7 @@ class MediaPreprocessor:
                             with Image.open(out_jpg) as img:
                                 jpeg_bytes, b64_str = normalize_image_to_jpeg_b64(
                                     img,
-                                    max_edge=self.config.max_image_edge_px,
+                                    max_edge=video_edge,
                                     quality=self.config.jpeg_quality,
                                 )
                                 extracted_frames.append(
@@ -235,8 +267,75 @@ class MediaPreprocessor:
                                         b64_data=b64_str,
                                     )
                                 )
-                    except Exception:
+                    except subprocess.CalledProcessError as e:
+                        stderr_text = (
+                            e.stderr.decode("utf-8", errors="replace").strip()
+                            if isinstance(e.stderr, bytes)
+                            else str(e.stderr or "")
+                        )
+                        logger.warning(
+                            "ffmpeg frame extract failed for %s at %.2fs: %s",
+                            file_path.name,
+                            ts,
+                            stderr_text or e,
+                        )
                         continue
+                    except Exception as e:
+                        logger.warning(
+                            "ffmpeg frame extract error for %s at %.2fs: %s",
+                            file_path.name,
+                            ts,
+                            e,
+                        )
+                        continue
+
+                # Fallback: if timestamped seeks yielded 0 frames, try first decodable frame at -ss 0
+                if not extracted_frames:
+                    fallback_jpg = tmp_dir / "f_fallback_0.jpg"
+                    cmd_fallback = [
+                        self.ffmpeg_cmd,
+                        "-y",
+                        "-v", "error",
+                        "-ss", "0",
+                        "-i", str(file_path),
+                        "-frames:v", "1",
+                        "-vf", scale_filter,
+                        "-q:v", "3",
+                        str(fallback_jpg),
+                    ]
+                    try:
+                        subprocess.run(cmd_fallback, check=True, capture_output=True, timeout=20)
+                        if fallback_jpg.exists():
+                            with Image.open(fallback_jpg) as img:
+                                jpeg_bytes, b64_str = normalize_image_to_jpeg_b64(
+                                    img,
+                                    max_edge=video_edge,
+                                    quality=self.config.jpeg_quality,
+                                )
+                                extracted_frames.append(
+                                    PreparedFrame(
+                                        timestamp_sec=0.0,
+                                        image_bytes=jpeg_bytes,
+                                        b64_data=b64_str,
+                                    )
+                                )
+                    except subprocess.CalledProcessError as e:
+                        stderr_text = (
+                            e.stderr.decode("utf-8", errors="replace").strip()
+                            if isinstance(e.stderr, bytes)
+                            else str(e.stderr or "")
+                        )
+                        logger.warning(
+                            "ffmpeg fallback frame-0 extract failed for %s: %s",
+                            file_path.name,
+                            stderr_text or e,
+                        )
+                    except Exception as e:
+                        logger.warning(
+                            "ffmpeg fallback frame-0 extract error for %s: %s",
+                            file_path.name,
+                            e,
+                        )
 
                 # Extract audio slice if has_audio
                 audio_b64: Optional[str] = None

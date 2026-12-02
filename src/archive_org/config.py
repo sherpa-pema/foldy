@@ -83,20 +83,45 @@ class OmniConfig:
     mmproj_file: str = ""
     server_bin: str = r"C:\tools\llama.cpp\llama-server.exe"
     gpu_layers: int = 99
-    context_size: int = 4096
+    context_size: int = 8192
     server_url: str = "http://127.0.0.1:4212/v1"
     timeout_sec: int = 180
     max_image_edge_px: int = 768
+    video_max_image_edge_px: int = 512
     jpeg_quality: int = 85
-    video_max_frames_short: int = 4
-    video_max_frames_long: int = 6
+    video_max_frames_short: int = 3
+    video_max_frames_long: int = 4
     video_chunk_max_sec: int = 60
     audio_sample_rate: int = 16000
-    audio_max_sec: int = 30
+    audio_max_sec: int = 15
     audio_silence_dbfs_threshold: float = -45.0
     max_retries: int = 2
     batch_commit_size: int = 1
     enabled: bool = True
+    species_glossary: List[str] = field(
+        default_factory=lambda: [
+            "Snow Leopard",
+            "Red Panda",
+            "Himalayan Monal",
+            "Bengal Tiger",
+            "One-horned Rhinoceros",
+            "Sarus Crane",
+            "Himalayan Griffon",
+            "Satyr Tragopan",
+            "Gharial",
+            "Asian Elephant",
+        ]
+    )
+    location_hints: List[str] = field(
+        default_factory=lambda: [
+            "Bardiya National Park",
+            "Chitwan National Park",
+            "Sagarmatha National Park",
+            "Annapurna Conservation Area",
+            "Langtang National Park",
+            "Koshi Tappu",
+        ]
+    )
 
 
 @dataclass

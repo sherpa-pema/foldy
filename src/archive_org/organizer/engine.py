@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import sqlite3
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -31,6 +32,16 @@ class RollbackReport:
     restored_count: int = 0
     failed_count: int = 0
     errors: List[Dict[str, Any]] = field(default_factory=list)
+
+
+def _safe_move_path(src: Path, dest: Path) -> None:
+    """Move file, handling Windows case-only renames via a temporary sibling path."""
+    if str(src).lower() == str(dest).lower() and src.name != dest.name:
+        tmp = src.parent / f".__tmp_rename_{uuid.uuid4().hex[:8]}{src.suffix}"
+        shutil.move(str(src), str(tmp))
+        shutil.move(str(tmp), str(dest))
+    else:
+        shutil.move(str(src), str(dest))
 
 
 class RelocationEngine:
@@ -100,7 +111,7 @@ class RelocationEngine:
 
                 # Move or Copy file
                 if op.mode == "move":
-                    shutil.move(str(src), str(dest))
+                    _safe_move_path(src, dest)
                 else:
                     shutil.copy2(str(src), str(dest))
 
@@ -141,6 +152,15 @@ class RelocationEngine:
                 """,
                 (new_rel, new_dest.name, op.asset_id),
             )
+
+            if op.group_id is not None:
+                try:
+                    cur.execute(
+                        "UPDATE asset_groups SET file_stem = ? WHERE id = ?",
+                        (new_dest.stem, op.group_id),
+                    )
+                except sqlite3.IntegrityError:
+                    pass
 
             cur.execute(
                 """
@@ -201,7 +221,7 @@ class RelocationEngine:
                     if not new_path.exists():
                         raise FileNotFoundError(f"Cannot rollback: current file not found at {new_path}")
                     old_path.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.move(str(new_path), str(old_path))
+                    _safe_move_path(new_path, old_path)
                 elif mode == "copy":
                     # For copy operations, delete the copied destination file
                     if new_path.exists():
@@ -225,6 +245,16 @@ class RelocationEngine:
                         "UPDATE assets SET rel_path = ?, file_name = ? WHERE id = ?",
                         (restored_rel, old_path.name, asset_id),
                     )
+
+                    g_row = cur.execute("SELECT group_id FROM assets WHERE id = ?", (asset_id,)).fetchone()
+                    if g_row and g_row["group_id"] is not None:
+                        try:
+                            cur.execute(
+                                "UPDATE asset_groups SET file_stem = ? WHERE id = ?",
+                                (old_path.stem, g_row["group_id"]),
+                            )
+                        except sqlite3.IntegrityError:
+                            pass
 
                     cur.execute(
                         "UPDATE rename_journal SET status = 'rolled_back' WHERE id = ?",

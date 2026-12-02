@@ -11,14 +11,15 @@
   <header class="topbar">
     <div class="brand">
       <div class="brand-title">Chungba Sherpa Archive</div>
-      <div class="safe-badge" title="All operations are strictly read-only. Source files are never modified.">
-        <span class="safe-icon">🛡️</span> Read-Only Safe
+      <div class="safe-badge" title="Scans are strictly read-only. All renames and moves are journaled with 1-click Undo.">
+        <span class="safe-icon">🛡️</span> Journaled Safe
       </div>
     </div>
 
     <nav class="nav-tabs">
       <button class="nav-tab active" data-tab="workspace">Workspace</button>
       <button class="nav-tab" data-tab="explore">Explore</button>
+      <button class="nav-tab" data-tab="organize">Organize</button>
       <button class="nav-tab" data-tab="drives">Drives & System</button>
     </nav>
 
@@ -114,6 +115,10 @@
               <input type="checkbox" id="retryErrorsCheck">
               <span>Retry Errored</span>
             </label>
+            <label class="checkbox-label">
+              <input type="checkbox" id="forceRetagCheck">
+              <span>Force Re-tag (Include Done &amp; Duplicates)</span>
+            </label>
           </div>
           <div class="card-footer">
             <button class="btn btn-primary w-full" id="startTagBtn">
@@ -186,9 +191,42 @@
             <span class="text-muted text-xs folder-hint-text" id="scannedFilesFolderHint"></span>
           </div>
           <div class="files-header-right">
+            <button class="btn btn-secondary btn-sm hidden" id="undoRenameBtn" title="Revert the last batch rename">
+              ↶ Undo Last Rename
+            </button>
+            <button class="btn btn-secondary btn-sm" id="toggleNamingToolsBtn" title="Bulk naming templates, find/replace, and prefix/suffix">
+              ✨ Naming Tools
+            </button>
+            <button class="btn btn-primary btn-sm" id="batchRenameBtn" disabled title="Rename selected files in place">
+              Batch Rename
+            </button>
             <button class="btn btn-secondary btn-sm" id="refreshScannedFilesBtn" title="Refresh files list">
               ↻ Refresh
             </button>
+          </div>
+        </div>
+
+        <!-- Collapsible Bulk Naming Tools Bar -->
+        <div class="naming-tools-bar hidden" id="namingToolsBar">
+          <div class="naming-tools-row">
+            <span class="naming-tools-label">Templates:</span>
+            <button type="button" class="pill naming-preset-pill" data-template="{suggested_filename}">AI Name Only</button>
+            <button type="button" class="pill naming-preset-pill" data-template="{YYYYMMDD}_{suggested_filename}">YYYYMMDD + AI Name</button>
+            <button type="button" class="pill naming-preset-pill" data-template="{YYYY-MM-DD}_{species}_{score}star">Date + Species + Score</button>
+            <button type="button" class="pill naming-preset-pill" data-template="{orig_stem}_{suggested_filename}">Original + AI Name</button>
+          </div>
+          <div class="naming-tools-row">
+            <input type="text" class="input-sm naming-template-input" id="bulkTemplateInput" placeholder="Template e.g. {YYYYMMDD}_{suggested_filename}">
+            <button type="button" class="btn btn-sm btn-primary" id="applyBulkTemplateBtn">Apply to Selected</button>
+            <span class="naming-tools-sep">|</span>
+            <input type="text" class="input-sm naming-mini-input" id="bulkFindInput" placeholder="Find">
+            <input type="text" class="input-sm naming-mini-input" id="bulkReplaceInput" placeholder="Replace">
+            <button type="button" class="btn btn-sm btn-secondary" id="applyBulkFindReplaceBtn">Replace</button>
+            <span class="naming-tools-sep">|</span>
+            <input type="text" class="input-sm naming-mini-input" id="bulkPrefixInput" placeholder="Prefix">
+            <input type="text" class="input-sm naming-mini-input" id="bulkSuffixInput" placeholder="Suffix">
+            <button type="button" class="btn btn-sm btn-secondary" id="applyBulkAffixBtn">Apply</button>
+            <button type="button" class="btn btn-sm btn-outline" id="resetBulkNamesBtn" title="Revert custom edits to AI suggested names">Reset Custom Edits</button>
           </div>
         </div>
 
@@ -196,6 +234,9 @@
           <table class="workspace-files-table" id="workspaceFilesTable">
             <thead>
               <tr>
+                <th class="col-select">
+                  <input type="checkbox" id="selectAllFilesCheck" title="Select all eligible files">
+                </th>
                 <th class="col-file-name">File Name</th>
                 <th class="col-size">Size</th>
                 <th class="col-date">Date Created</th>
@@ -203,6 +244,7 @@
                 <th class="col-exif">EXIF Data</th>
                 <th class="col-new-name">New File Name</th>
                 <th class="col-description">Description</th>
+                <th class="col-actions">Actions</th>
               </tr>
             </thead>
             <tbody id="workspaceFilesTableBody">
@@ -249,8 +291,8 @@
         <div class="filters-row">
           <div class="filter-pills" id="categoryPills">
             <button class="pill active" data-category="">All</button>
-            <button class="pill" data-category="mammal">Mammals</button>
-            <button class="pill" data-category="bird">Birds</button>
+            <button class="pill" data-category="wildlife_mammal">Mammals</button>
+            <button class="pill" data-category="wildlife_bird">Birds</button>
             <button class="pill" data-category="landscape">Landscape</button>
             <button class="pill" data-type="video">Videos</button>
             <button class="pill" data-reel="1">Reel-Worthy ★</button>
@@ -266,6 +308,12 @@
               <option value="score_desc">Score (Highest)</option>
               <option value="newest_tagged">Recently Tagged</option>
             </select>
+            <button type="button" class="btn btn-secondary btn-sm" id="exportHighlightsCsvBtn" title="Download NLE / DaVinci Resolve video highlights CSV">
+              ⬇ Export Highlights CSV
+            </button>
+            <button type="button" class="btn btn-secondary btn-sm" id="writeXmpSidecarsBtn" title="Write non-destructive .xmp sidecars next to tagged photos/RAWs">
+              🏷 Write XMP Sidecars
+            </button>
           </div>
         </div>
       </div>
@@ -341,6 +389,160 @@
           <button class="btn btn-sm btn-outline btn-danger" id="resetArchiveBtn">
             🗑️ Reset Archive Data
           </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 4: ORGANIZE ==================== -->
+    <section id="view-organize" class="view">
+      <!-- Card 1: Folder Organization Planner -->
+      <div class="card organize-planner-card">
+        <div class="card-header">
+          <div>
+            <h2>Folder Organization Planner</h2>
+            <span class="text-muted text-sm">Reorganize media into structured folders using AI &amp; custom filenames. Always preview first.</span>
+          </div>
+        </div>
+
+        <div class="organize-form-grid">
+          <div class="form-field">
+            <label for="orgDriveSelect">Source Drive</label>
+            <select id="orgDriveSelect" class="select-input">
+              <option value="">Select a scanned drive...</option>
+            </select>
+          </div>
+
+          <div class="form-field">
+            <label for="orgTargetRootInput">Target Root Folder</label>
+            <div class="input-with-btn">
+              <input type="text" id="orgTargetRootInput" class="text-input" placeholder="e.g. D:\Organized_Archive">
+              <button type="button" class="btn btn-secondary btn-sm" id="orgBrowseTargetBtn">📁 Browse</button>
+            </div>
+          </div>
+
+          <div class="form-field">
+            <label for="orgModeSelect">Operation Mode</label>
+            <select id="orgModeSelect" class="select-input">
+              <option value="copy" selected>Copy (Keep Originals)</option>
+              <option value="move">Move (Journaled &amp; Reversible)</option>
+            </select>
+          </div>
+
+          <div class="form-field form-field-wide">
+            <label for="orgPatternInput">Folder &amp; Filename Pattern</label>
+            <input type="text" id="orgPatternInput" class="text-input" value="{category}/{species}/{YYYY-MM}/{suggested_filename}{ext}">
+            <div class="org-preset-pills">
+              <button type="button" class="pill org-pattern-pill" data-pattern="{category}/{species}/{YYYY-MM}/{suggested_filename}{ext}">Category / Species / YYYY-MM / AI Name</button>
+              <button type="button" class="pill org-pattern-pill" data-pattern="{YYYY}/{YYYY-MM}_{species}/{YYYYMMDD}_{suggested_filename}{ext}">Year / YYYY-MM_Species / YYYYMMDD_AI Name</button>
+              <button type="button" class="pill org-pattern-pill" data-pattern="{rating}/{species}/{stem}{ext}">Rating / Species / Original Stem</button>
+            </div>
+          </div>
+
+          <div class="form-field">
+            <label for="orgMinScoreSelect">Min Score</label>
+            <select id="orgMinScoreSelect" class="select-input">
+              <option value="">Any Score</option>
+              <option value="3">3★+</option>
+              <option value="4">4★+</option>
+              <option value="5">5★</option>
+            </select>
+          </div>
+
+          <div class="form-field">
+            <label for="orgCategorySelect">Category</label>
+            <select id="orgCategorySelect" class="select-input">
+              <option value="">All Categories</option>
+              <option value="wildlife_mammal">Mammals</option>
+              <option value="wildlife_bird">Birds</option>
+              <option value="wildlife_reptile_amphibian">Reptiles &amp; Amphibians</option>
+              <option value="wildlife_insect">Insects</option>
+              <option value="landscape">Landscape</option>
+              <option value="behind_the_scenes">Behind the Scenes</option>
+              <option value="family_personal">Family &amp; Personal</option>
+            </select>
+          </div>
+
+          <div class="form-field form-field-checkbox">
+            <label class="checkbox-label">
+              <input type="checkbox" id="orgOnlyTaggedCheck" checked>
+              <span>Only Tagged Assets</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="organize-actions-row">
+          <button type="button" class="btn btn-secondary" id="orgPreviewBtn">Preview Plan (Dry Run)</button>
+          <button type="button" class="btn btn-primary" id="orgExecuteBtn" disabled>Execute Plan</button>
+        </div>
+
+        <div class="organize-preview-box hidden" id="orgPreviewBox">
+          <div class="org-kpis" id="orgPreviewKpis"></div>
+          <div class="org-preview-table-wrap">
+            <table class="workspace-files-table">
+              <thead>
+                <tr>
+                  <th>Old Path</th>
+                  <th></th>
+                  <th>New Path</th>
+                </tr>
+              </thead>
+              <tbody id="orgPreviewTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- Card 2: Rename & Relocation History (Rollback Journal) -->
+      <div class="card organize-history-card">
+        <div class="card-header">
+          <div>
+            <h2>Rename &amp; Relocation History</h2>
+            <span class="text-muted text-sm">Every batch rename and folder organization run is journaled for 1-click rollback.</span>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" id="refreshOrgHistoryBtn">↻ Refresh</button>
+        </div>
+        <div class="org-history-table-wrap">
+          <table class="workspace-files-table">
+            <thead>
+              <tr>
+                <th>Run ID</th>
+                <th>Mode</th>
+                <th>Executed</th>
+                <th>Progress</th>
+                <th>Rolled Back</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="orgHistoryTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Card 3: Safe Cleanup & Quarantine -->
+      <div class="card organize-cleanup-card">
+        <div class="card-header">
+          <div>
+            <h2>Safe Cleanup &amp; Quarantine</h2>
+            <span class="text-muted text-sm">Move exact duplicates or burst non-heroes into <code>_Foldy_Quarantine/</code> on the selected drive (100% reversible via Rollback).</span>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" id="refreshCleanupBtn">↻ Refresh</button>
+        </div>
+
+        <div class="cleanup-grid">
+          <div class="cleanup-box">
+            <div class="cleanup-title">Exact Duplicates</div>
+            <div class="text-muted text-sm" id="cleanupDuplicatesSummary">Select a drive above to inspect duplicates.</div>
+            <button type="button" class="btn btn-secondary btn-sm" id="cleanupDuplicatesBtn" disabled>
+              Quarantine Exact Duplicates
+            </button>
+          </div>
+          <div class="cleanup-box">
+            <div class="cleanup-title">Burst Non-Heroes</div>
+            <div class="text-muted text-sm" id="cleanupNonHeroesSummary">Select a drive above to inspect burst non-heroes.</div>
+            <button type="button" class="btn btn-secondary btn-sm" id="cleanupNonHeroesBtn" disabled>
+              Quarantine Burst Non-Heroes
+            </button>
+          </div>
         </div>
       </div>
     </section>
@@ -499,6 +701,42 @@
           <button type="button" class="btn btn-sm btn-outline" id="cancelFolderModalBtn">Cancel</button>
           <button type="button" class="btn btn-sm btn-primary" id="selectCurrentFolderBtn" disabled>
             ✓ Use This Folder
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== BATCH RENAME PREVIEW MODAL ==================== -->
+  <div class="modal-overlay hidden" id="batchRenameModal">
+    <div class="folder-modal-container batch-rename-modal-container">
+      <div class="folder-modal-header">
+        <div>
+          <h3>Preview In-Place Batch Rename</h3>
+          <span class="text-muted text-sm" id="batchRenameSummary">Review proposed filename changes before applying</span>
+        </div>
+        <button type="button" class="modal-close-btn static-close" id="closeBatchRenameModalBtn" title="Close (Esc)">✕</button>
+      </div>
+
+      <div class="batch-rename-table-wrap">
+        <table class="workspace-files-table batch-rename-table">
+          <thead>
+            <tr>
+              <th>Current Name</th>
+              <th></th>
+              <th>New Name</th>
+            </tr>
+          </thead>
+          <tbody id="batchRenameDiffBody"></tbody>
+        </table>
+      </div>
+
+      <div class="folder-modal-footer">
+        <div class="text-muted text-xs">Files stay in their current folders. RAW + JPG + XMP groups rename together.</div>
+        <div class="folder-modal-actions">
+          <button type="button" class="btn btn-sm btn-outline" id="cancelBatchRenameBtn">Cancel</button>
+          <button type="button" class="btn btn-sm btn-primary" id="confirmBatchRenameBtn">
+            Confirm &amp; Rename
           </button>
         </div>
       </div>

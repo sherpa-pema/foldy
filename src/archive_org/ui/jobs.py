@@ -193,6 +193,7 @@ class JobManager:
         limit: Optional[int] = None,
         include_audio: bool = True,
         retry_errors: bool = False,
+        force_retag: bool = False,
     ) -> Tuple[bool, str, Optional[str]]:
         """Launch multimodal tagging job in a background worker thread."""
         with self._lock:
@@ -222,7 +223,7 @@ class JobManager:
 
         self._thread = threading.Thread(
             target=self._run_tag_worker,
-            args=(drive_label, drive_root, media_type, limit, include_audio, retry_errors),
+            args=(drive_label, drive_root, media_type, limit, include_audio, retry_errors, force_retag),
             daemon=True,
         )
         self._thread.start()
@@ -236,6 +237,7 @@ class JobManager:
         limit: Optional[int],
         include_audio: bool,
         retry_errors: bool,
+        force_retag: bool,
     ) -> None:
         def on_tag_progress(p: TaggingProgress) -> None:
             with self._lock:
@@ -278,6 +280,7 @@ class JobManager:
                 media_type=m_type,
                 limit=limit,
                 retry_errors=retry_errors,
+                force_retag=force_retag,
                 no_audio=not include_audio,
                 progress_callback=on_tag_progress,
                 cancel_event=self._cancel_event,
@@ -294,6 +297,7 @@ class JobManager:
                         "total": p_res.total,
                         "errors": p_res.errors,
                         "rate_per_min": p_res.assets_per_min,
+                        "skip_summary": p_res.skip_summary,
                     }
                     snapshot = dict(self.active_job)
             self._broadcast(snapshot)
